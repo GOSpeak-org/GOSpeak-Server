@@ -1,10 +1,13 @@
 package repository
 
 import (
-	"GOSpeak/internal/model"
+	"fmt"
 	"time"
 
+	"GOSpeak/internal/model"
+
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type MuteRepository struct {
@@ -88,12 +91,32 @@ func (r *MuteRepository) ListActive() ([]model.Mute, error) {
 	return mutes, err
 }
 
-// Upsert 覆盖插入：先删后插（事务），保证单记录覆盖
+// Upsert 覆盖插入：单条 INSERT ... ON CONFLICT (user_uuid) DO UPDATE。
+// 旧实现是「同一事务先删后插」：并发禁言同一用户时，两个事务都可能先删除（互相不可见）
+// 再同时插入，第二个事务撞 mutes.user_uuid 唯一索引直接报错。
+// 单语句 upsert 由数据库保证原子性，不再产生唯一键冲突。
 func (r *MuteRepository) Upsert(mute *model.Mute) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_uuid = ?", mute.UserUUID).Delete(&model.Mute{}).Error; err != nil {
-			return err
-		}
-		return tx.Create(mute).Error
-	})
+	if mute == nil {
+		return fmt.Errorf("mute is nil")
+	}
+	if err := r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "user_uuid"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"muter_uuid", "duration", "permanent", "expires_at", "reason", "updated_at",
+		}),
+	}).Create(mute).Error; err != nil {
+		return err
+	}
+	// 命中冲突时各驱动回填主键的行为不一致（SQLite 会回填 rowid、部分驱动不回填），
+	// 统一读回持久化的 id/uuid/created_at，保证调用方（响应里带 id/uuid）看到的
+	// 记录与实际行一致。upsert 幂等，读回失败返回错误对调用方是安全的。
+	var row model.Mute
+	if err := r.db.Select("id", "uuid", "created_at").
+		Where("user_uuid = ?", mute.UserUUID).Take(&row).Error; err != nil {
+		return fmt.Errorf("reload mute after upsert: %w", err)
+	}
+	mute.ID = row.ID
+	mute.UUID = row.UUID
+	mute.CreatedAt = row.CreatedAt
+	return nil
 }

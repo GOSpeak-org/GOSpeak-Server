@@ -2,6 +2,7 @@ package repository
 
 import (
 	"GOSpeak/internal/model"
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -58,7 +59,11 @@ func (r *DomainRepository) GetByUUID(uuid string) (*model.Domain, error) {
 func (r *DomainRepository) List(page, pageSize int) ([]model.Domain, int64, error) {
 	var domains []model.Domain
 	var total int64
-	r.db.Model(&model.Domain{}).Count(&total)
+	// Count 失败必须上抛：否则 DB 异常会被静默当成「0 条」而 List 仍返回成功。
+	countDB := r.db.Model(&model.Domain{}).Session(&gorm.Session{})
+	if err := countDB.Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count domains: %w", err)
+	}
 	err := r.db.Order("created_at DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&domains).Error
 	return domains, total, err
 }
@@ -71,7 +76,9 @@ func (r *DomainRepository) ListPublic(page, pageSize int, keyword string) ([]mod
 		like := "%" + keyword + "%"
 		q = q.Where("(name LIKE ? OR description LIKE ?)", like, like)
 	}
-	q.Count(&total)
+	if err := q.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count public domains: %w", err)
+	}
 	err := q.Order("created_at DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&domains).Error
 	return domains, total, err
 }

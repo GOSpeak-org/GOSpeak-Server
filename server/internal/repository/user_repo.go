@@ -1,8 +1,10 @@
 package repository
 
 import (
-	"GOSpeak/internal/model"
+	"fmt"
 	"strings"
+
+	"GOSpeak/internal/model"
 
 	"gorm.io/gorm"
 )
@@ -93,7 +95,10 @@ func (r *UserRepository) List(page, pageSize int, excludeBots bool, keyword stri
 			like, like, like,
 		)
 	}
-	query.Count(&total)
+	// Count 失败必须上抛：静默返回 total=0 会让管理端把 DB 故障当成空列表。
+	if err := query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count users: %w", err)
+	}
 	err := query.Offset((page - 1) * pageSize).Limit(pageSize).Find(&users).Error
 	return users, total, err
 }

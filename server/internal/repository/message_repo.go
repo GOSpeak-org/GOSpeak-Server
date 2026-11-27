@@ -69,8 +69,10 @@ func (r *MessageRepository) listBefore(q *gorm.DB, beforeUUID string, limit int)
 		limit = 100
 	}
 	if beforeUUID != "" {
+		// pivot 必须用调用方传入的 q 查询：q 携带房间/会话过滤条件与事务连接，
+		// 用 r.db 会绕过调用方作用域（跨房间取 pivot、脱离事务读到未提交/已回滚数据）。
 		var pivot model.Message
-		if err := r.db.Where("uuid = ?", beforeUUID).First(&pivot).Error; err != nil {
+		if err := q.Session(&gorm.Session{}).Where("uuid = ?", beforeUUID).First(&pivot).Error; err != nil {
 			return nil, false, err
 		}
 		q = q.Where("(created_at < ?) OR (created_at = ? AND id < ?)", pivot.CreatedAt, pivot.CreatedAt, pivot.ID)

@@ -3,7 +3,9 @@ package repository
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -96,19 +98,22 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	default:
 		return nil, fmt.Errorf("unsupported database type: %s", dbType)
 	}
+	// 启动期连接失败必须返回 error：调用方（server/gin.go、cmd）才能带上上下文
+	// 记录并决定重试/降级。panic 会绕过错误链，进程也无法优雅退出。
 	if err != nil {
-		panic(fmt.Sprintf("database connect failed [%s]: %v", dbType, err))
+		return nil, newDBInitError("database connect failed", dbType, cfg, err)
 	}
-	setDB(db)
-	globalDBType = dbType
 
 	sqlDB, err := db.DB()
 	if err != nil {
-		panic(fmt.Sprintf("get database handle failed [%s]: %v", dbType, err))
+		return nil, newDBInitError("get database handle failed", dbType, cfg, err)
 	}
 	if err = sqlDB.Ping(); err != nil {
-		panic(fmt.Sprintf("database ping failed [%s]: %v", dbType, err))
+		return nil, newDBInitError("database ping failed", dbType, cfg, err)
 	}
+	// ping 通过后才发布全局句柄：避免健康检查拿到连不通的连接池。
+	setDB(db)
+	globalDBType = dbType
 
 	if err := migrateOldSFUConfig(db); err != nil {
 		return nil, err
@@ -147,6 +152,106 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	}
 
 	return db, nil
+}
+
+// rdbmsDatabaseName 是 PostgreSQL/MySQL 使用的库名，与 dsnFor 保持一致。
+const rdbmsDatabaseName = "myapp"
+
+// dbInitError 表示启动期数据库初始化失败。
+// Error() 只输出阶段、连接目标（host/端口/库名或 SQLite 路径）与脱敏后的底层错误，
+// 绝不包含口令；原始错误链通过 Unwrap 保留，便于上层 errors.Is/As 判断。
+type dbInitError struct {
+	stage  string
+	target string
+	cause  error
+	detail string
+}
+
+func (e *dbInitError) Error() string {
+	if e.target == "" {
+		return fmt.Sprintf("%s: %s", e.stage, e.detail)
+	}
+	return fmt.Sprintf("%s %s: %s", e.stage, e.target, e.detail)
+}
+
+func (e *dbInitError) Unwrap() error { return e.cause }
+
+func newDBInitError(stage string, dbType DatabaseEnum, cfg *config.Config, err error) error {
+	return &dbInitError{
+		stage:  fmt.Sprintf("%s [%s]", stage, dbType),
+		target: dbTarget(dbType, cfg),
+		cause:  err,
+		detail: sanitizeDBError(err, cfg),
+	}
+}
+
+// dbTarget 返回可安全写入错误/日志的连接目标：RDBMS 用 host/port/库名，
+// SQLite 用文件路径或脱敏后的 libSQL URL。password 永不出现。
+func dbTarget(dbType DatabaseEnum, cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	switch dbType {
+	case PostgreSQL, MySQL:
+		host := cfg.DBHost
+		if host == "" {
+			host = "localhost"
+		}
+		port := cfg.DBPort
+		if port == "" {
+			port = defaultDBPort(dbType)
+		}
+		return fmt.Sprintf("host=%s port=%s db=%s", host, port, rdbmsDatabaseName)
+	case SQLite:
+		if cfg.IsTurso() {
+			target := cfg.TursoDatabaseURL
+			if target == "" {
+				target = cfg.DBDSN
+			}
+			return "target=" + redactDBSecrets(target, cfg)
+		}
+		target := cfg.DBDSN
+		if target == "" {
+			target = cfg.DBPath
+		}
+		return "path=" + redactDBSecrets(target, cfg)
+	}
+	return ""
+}
+
+func defaultDBPort(dbType DatabaseEnum) string {
+	if dbType == PostgreSQL {
+		return "5432"
+	}
+	return "3306"
+}
+
+// dbSecretPattern 兜底屏蔽 DSN 形式里的口令参数（password=/authToken=/token=）。
+var dbSecretPattern = regexp.MustCompile("(?i)(password|authtoken|auth_token|token)=([^&[:space:]]+)")
+
+// redactDBSecrets 从任意文本中抹掉已知口令与 DSN 口令参数，避免连接失败时
+// 把 DB_PASSWORD / TURSO_AUTH_TOKEN 写进日志或返回给调用方。
+func redactDBSecrets(text string, cfg *config.Config) string {
+	if cfg != nil {
+		for _, secret := range []string{cfg.DBPassword, cfg.TursoAuthToken} {
+			if secret == "" {
+				continue
+			}
+			text = strings.ReplaceAll(text, secret, "***")
+			if escaped := url.QueryEscape(secret); escaped != secret {
+				text = strings.ReplaceAll(text, escaped, "***")
+			}
+		}
+	}
+	return dbSecretPattern.ReplaceAllString(text, "$1=***")
+}
+
+// sanitizeDBError 返回脱敏后的错误文本（用于错误消息与日志）。
+func sanitizeDBError(err error, cfg *config.Config) string {
+	if err == nil {
+		return ""
+	}
+	return redactDBSecrets(err.Error(), cfg)
 }
 
 func connectPostgreSQL(cfg *config.Config) (*gorm.DB, error) {
@@ -281,7 +386,7 @@ func dsnFor(cfg *config.Config, dbType DatabaseEnum) string {
 		}
 		return fmt.Sprintf(
 			"host=%s user=%s password=%s dbname=%s port=%s sslmode=disable",
-			host, user, password, "myapp", port,
+			host, user, password, rdbmsDatabaseName, port,
 		)
 	case MySQL:
 		user := cfg.DBUser
@@ -298,7 +403,7 @@ func dsnFor(cfg *config.Config, dbType DatabaseEnum) string {
 		}
 		return fmt.Sprintf(
 			"%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&parseTime=True&loc=Local",
-			user, cfg.DBPassword, host, port, "myapp",
+			user, cfg.DBPassword, host, port, rdbmsDatabaseName,
 		)
 	default:
 		return ""

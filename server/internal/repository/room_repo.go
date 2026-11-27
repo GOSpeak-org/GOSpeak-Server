@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"fmt"
+
 	"GOSpeak/internal/model"
 	"gorm.io/gorm"
 )
@@ -84,7 +86,10 @@ func (r *RoomRepository) list(page, pageSize int, roomType, domainUUID string, p
 	} else if domainUUID != "" {
 		q = q.Where("domain_uuid = ?", domainUUID)
 	}
-	q.Count(&total)
+	// Count 失败必须上抛：房间列表页依赖 total 判断分页，静默为 0 会误导前端。
+	if err := q.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count rooms: %w", err)
+	}
 	err := q.Order("created_at ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rooms).Error
 	return rooms, total, err
 }
