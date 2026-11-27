@@ -121,8 +121,8 @@ NATS 总线固定为进程内嵌运行（含 JetStream），承担内部事件�
 | `SFU_PROVIDER` | `livekit`（固定值） |
 | `LIVEKIT_HOST` | 后端访问 LiveKit 的地址（admin API）。容器部署填 `ws://livekit:7880`，Cloud 填 `wss://<id>.livekit.cloud` |
 | `LIVEKIT_PUBLIC_URL` | **默认留空**。留空时按请求 Host 自动推导 `wss://<域名>/livekit`（应用内置同源反代，LiveKit 无需独立域名/证书）；仅独立域名或 Cloud 时显式填 |
-| `LIVEKIT_KEY` | API Key |
-| `LIVEKIT_SECRET` | API Secret |
+| `LIVEKIT_KEY` | API Key。应用侧 **env 优先**；两项都留空时回退管理后台（`sfu_configs`）保存的配置，启动会打一条 WARN |
+| `LIVEKIT_SECRET` | API Secret。一旦设置就必须是强值（≥ 32 位、非占位值，且与 KEY 成对）；compose 部署仍需填写，否则 LiveKit 容器缺少 `LIVEKIT_KEYS` 起不来 |
 
 ### 3.4 对象存储
 
@@ -165,7 +165,9 @@ NATS 为进程内嵌运行，所有档位均有，无需外部部署，也不支
 
 与 DB 档正交。`./init.sh` 一步完成档位与密钥配置，或直接改 `deploy/.env`（`COMPOSE_PROFILES` 只对 `docker-compose.standard.yml` 生效）：含 `app,livekit`，`SFU_PROVIDER=livekit`。
 
-LiveKit 不需要独立域名或证书：应用内置同源反代 `/livekit/*` → 内部 LiveKit `7880`（WebSocket 升级自动处理），浏览器侧 `serverUrl` 由请求 Host 推导为 `wss://<域名>/livekit`。因此 compose 不向公网发布 7880 / 7881：7880 只绑宿主机回环（`127.0.0.1:7880`）供本机调试，公网只保留 `7882` tcp/udp（媒体）与 `3478/udp`（TURN）。
+LiveKit 不需要独立域名或证书：应用内置同源反代 `/livekit/*` → 内部 LiveKit `7880`（WebSocket 升级自动处理），浏览器侧 `serverUrl` 由请求 Host 推导为 `wss://<域名>/livekit`。密钥来源上 env 优先：`LIVEKIT_KEY`/`LIVEKIT_SECRET` 都留空时，应用运行时回退管理后台（`sfu_configs`）保存的配置并发出一条 WARN；两者都没有才会在签发房间 token 时失败。
+
+因此两档 compose 都不向公网发布 7880 / 7881：`127.0.0.1:7880`（信令）与 `127.0.0.1:7881`（RTC over TCP + TLS，未配证书时不启用）只绑宿主机回环，供本机调试直连；公网只需放行 `7882` tcp/udp（媒体主通道）。**TURN（`3478/udp`）默认只在全档位版 `docker-compose.standard.yml` 对公网发布**，精简版 `docker-compose.yml` 把它绑到回环（`127.0.0.1:3478`）；确实需要 NAT 兜底时再显式改回 `3478:3478/udp` 并放行防火墙。
 
 ### 4.2 构建应用镜像
 
@@ -209,19 +211,35 @@ curl -fsSL https://raw.githubusercontent.com/GOSpeak-org/GOSpeak-Server/release/
 
 详见 [docs/deploy/binary.md](../../docs/deploy/binary.md)。
 
+### 4.5 插件运行时（可选）
+
+插件（能力插件/页面插件）是**可选能力**，核心会议、聊天、域管理与它无关。运行插件需要：
+
+- Node.js 22+（可来自系统 PATH，或放在 `/app/plugins/runtime/bin/node`）
+- 插件运行层二进制 `/app/plugins/bin/gospeak.runtime`（官方容器镜像自带）
+
+两者缺任何一个时，**主服务照常启动**，只是插件能力被禁用：
+
+```
+level=ERROR component=plugin msg="plugin runtime unavailable (…); plugins disabled, main service continues. 插件能力已禁用：需要 Node.js 22+，且插件运行层二进制（容器镜像自带 /app/plugins/bin/gospeak.runtime）必须存在；准备好后重启服务。"
+```
+
+想看当前状态：管理员调用 `GET /api/v1/plugin/list`（或 `GET /api/v1/plugin/runtime/list`），响应里的 `runtime` 字段会给出 `ready / reason / hint`；`ready=false` 时按 `hint` 补齐运行时并重启即可。裸机单二进制部署请安装 Node.js 22+ 并保证 `/app/plugins` 可写；用官方镜像的容器部署无需额外操作。
+
 ---
 
 ## 5. 生产部署步骤
 
 ### 5.1 发布清单 Checklist
 
-- [ ] `deploy/.env` 已配置真实密钥（LiveKit、DB、Storage）
+- [ ] `deploy/.env` 已配置真实密钥（JWT、DB、Storage）；LiveKit 凭据 env 优先，留空则确认管理后台（`sfu_configs`）已配好（启动会打 WARN）
 - [ ] `STORAGE_ENCRYPT_KEY` 已设（64 位 hex）
 - [ ] `LIVEKIT_PUBLIC_URL` 保持留空（仅独立域名 / LiveKit Cloud 时显式填写）
 - [ ] 有域名时 `GOSPEAK_DOMAIN` 已填、`COMPOSE_PROFILES` 含 `edge`，且用 `-f deploy/docker-compose.standard.yml` 启动；已有反代时不含 `edge`
 - [ ] `DB_TYPE` 生产环境用 PostgreSQL/MySQL，非 SQLite
-- [ ] `JWT_KEY` 已修改为强随机值（默认 `default-secret` 不可上生产）
-- [ ] 端口防火墙开放: 80/443（Caddy 或自有反代）+ 7882/tcp + 7882/udp + 3478/udp（媒体）；不需要 7880/7881
+- [ ] `JWT_KEY` 已改为强随机值（≥ 32 位；`default-secret` / `please-change-me` 等占位值在 `APP_ENV=prod` 下会被启动校验拒绝）
+- [ ] 端口防火墙开放: 80/443（Caddy 或自有反代）+ 7882/tcp + 7882/udp（媒体）；不需要 7880/7881（两档都只绑回环）
+- [ ] `3478/udp`（TURN）仅在全档位版 `docker-compose.standard.yml`，或精简版手动改回 `3478:3478/udp` 时才需要放行
 - [ ] HTTPS 终结已配置（有域名用 `edge` 档位内置 Caddy，且必须使用全档位版；已有反代则指向 `8998`）
 - [ ] 数据库备份策略已就位
 - [ ] 日志收集已配置

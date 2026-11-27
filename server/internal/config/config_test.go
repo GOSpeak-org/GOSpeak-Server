@@ -82,43 +82,225 @@ func TestLoadRejectsInvalidSFU(t *testing.T) {
 
 func TestLoadRejectsProductionWithoutStorageEncryptKey(t *testing.T) {
 	clearConfigEnv(t)
-	t.Setenv("APP_ENV", "production")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected production STORAGE_ENCRYPT_KEY error")
+	setValidProductionEnv(t)
+	t.Setenv("STORAGE_ENCRYPT_KEY", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "STORAGE_ENCRYPT_KEY") {
+		t.Fatalf("expected production STORAGE_ENCRYPT_KEY error, got %v", err)
 	}
 }
 
 func TestLoadRejectsProductionWithoutMetricsToken(t *testing.T) {
 	clearConfigEnv(t)
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("STORAGE_ENCRYPT_KEY", strings.Repeat("ab", 32))
-	t.Setenv("JWT_KEY", "test-production-secret")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected production METRICS_TOKEN error")
+	setValidProductionEnv(t)
+	t.Setenv("METRICS_TOKEN", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "METRICS_TOKEN") {
+		t.Fatalf("expected production METRICS_TOKEN error, got %v", err)
 	}
 }
 
-func TestLoadAcceptsProductionWithStorageEncryptKey(t *testing.T) {
+func TestLoadAcceptsProductionWithStrongSecrets(t *testing.T) {
 	clearConfigEnv(t)
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("STORAGE_ENCRYPT_KEY", strings.Repeat("ab", 32))
-	t.Setenv("JWT_KEY", "test-production-secret")
-	t.Setenv("METRICS_TOKEN", "test-metrics-token")
+	setValidProductionEnv(t)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !cfg.IsProduction() || cfg.StorageEncryptKey == "" {
-		t.Fatal("expected production config with storage encrypt key")
+	if !cfg.IsProduction() || cfg.StorageEncryptKey == "" || cfg.LiveKitSecret == "" {
+		t.Fatalf("expected production config with strong secrets, got %+v", cfg)
 	}
 }
 
 func TestLoadRejectsProductionWithoutJWTKey(t *testing.T) {
 	clearConfigEnv(t)
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("STORAGE_ENCRYPT_KEY", strings.Repeat("ab", 32))
-	if _, err := Load(); err == nil {
-		t.Fatal("expected production JWT_KEY error")
+	setValidProductionEnv(t)
+	t.Setenv("JWT_KEY", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "JWT_KEY") {
+		t.Fatalf("expected production JWT_KEY error, got %v", err)
+	}
+}
+
+// .env.example 里的占位值曾能通过生产校验：照样例部署就等于公开签名密钥。
+func TestLoadRejectsProductionPlaceholderJWTKey(t *testing.T) {
+	placeholders := []string{
+		"please-change-me",
+		"change-me",
+		"changeme",
+		"change_me",
+		"please_change_me",
+		"default-secret",
+		"admin",
+		"password",
+		"secret",
+		"replace-me",
+		"change-me-" + strings.Repeat("0", 40),
+		strings.Repeat("a", 64),
+	}
+	for _, key := range placeholders {
+		t.Run(key, func(t *testing.T) {
+			clearConfigEnv(t)
+			setValidProductionEnv(t)
+			t.Setenv("JWT_KEY", key)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("JWT_KEY=%q should be rejected in production", key)
+			}
+			if !strings.Contains(err.Error(), "JWT_KEY") {
+				t.Fatalf("error should mention JWT_KEY, got %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsProductionShortJWTKey(t *testing.T) {
+	clearConfigEnv(t)
+	setValidProductionEnv(t)
+	t.Setenv("JWT_KEY", "0f3c7a91d5e2846b") // 16 位 < 32
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "at least") {
+		t.Fatalf("expected JWT_KEY length error, got %v", err)
+	}
+}
+
+// 生产允许不通过 env 提供 LiveKit 凭据：运行时由 sfu_config_service.ResolveConfig
+// 回退到管理后台保存的 sfu_configs（env 非空才覆盖 DB）。这里锁住"不因此拒绝启动"。
+func TestLoadAcceptsProductionWithoutLiveKitCredentials(t *testing.T) {
+	clearConfigEnv(t)
+	setValidProductionEnv(t)
+	t.Setenv("LIVEKIT_KEY", "")
+	t.Setenv("LIVEKIT_SECRET", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("production without LIVEKIT_KEY/SECRET must load (DB fallback), got %v", err)
+	}
+	if cfg.LiveKitKey != "" || cfg.LiveKitSecret != "" {
+		t.Fatalf("expected empty env LiveKit credentials, got %q/%q", cfg.LiveKitKey, cfg.LiveKitSecret)
+	}
+	// 回退到 DB 时必须留下可见告警，否则现场只能看到签发 token 500。
+	warns := cfg.Warnings()
+	if len(warns) != 1 {
+		t.Fatalf("expected exactly 1 warning about LiveKit DB fallback, got %v", warns)
+	}
+	for _, want := range []string{"LIVEKIT_KEY", "sfu_configs"} {
+		if !strings.Contains(warns[0], want) {
+			t.Fatalf("warning should mention %q, got %q", want, warns[0])
+		}
+	}
+}
+
+// Warnings 只提示、不拒绝启动：env 有值或非生产环境都不应产生告警。
+func TestConfigWarningsLiveKitDBFallback(t *testing.T) {
+	cases := []struct {
+		name       string
+		appEnv     string
+		key        string
+		secret     string
+		wantWarned bool
+	}{
+		{name: "prod empty falls back to db", appEnv: "production", wantWarned: true},
+		{name: "prod with env creds", appEnv: "production", key: testProductionLiveKitKey, secret: testProductionLiveKitSec, wantWarned: false},
+		{name: "dev empty needs no warning", appEnv: "development", wantWarned: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{
+				AppEnv:        tc.appEnv,
+				LiveKitKey:    tc.key,
+				LiveKitSecret: tc.secret,
+			}
+			warns := cfg.Warnings()
+			if tc.wantWarned != (len(warns) > 0) {
+				t.Fatalf("Warnings() = %v, wantWarned=%v", warns, tc.wantWarned)
+			}
+		})
+	}
+}
+
+// 生产环境下"一旦设置就必须是强值"：占位值/过短/只配一半依旧拒绝启动。
+func TestLoadRejectsProductionPlaceholderLiveKitCredentials(t *testing.T) {
+	cases := []struct {
+		name   string
+		key    string
+		secret string
+		want   string
+	}{
+		{name: "change-me pair", key: "change-me", secret: "change-me", want: "LIVEKIT_KEY"},
+		{name: "please-change-me pair", key: "please-change-me", secret: "please-change-me", want: "LIVEKIT_KEY"},
+		{name: "changeme pair", key: "changeme", secret: "changeme", want: "LIVEKIT_KEY"},
+		{name: "placeholder secret", key: testProductionLiveKitKey, secret: "admin", want: "LIVEKIT_SECRET"},
+		{name: "change-me prefixed secret", key: testProductionLiveKitKey, secret: "change-me-" + strings.Repeat("0", 32), want: "LIVEKIT_SECRET"},
+		{name: "secret too short", key: testProductionLiveKitKey, secret: "short-livekit-secret", want: "LIVEKIT_SECRET"},
+		{name: "only key configured", key: testProductionLiveKitKey, secret: "", want: "configured together"},
+		{name: "only secret configured", key: "", secret: testProductionLiveKitSec, want: "configured together"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			setValidProductionEnv(t)
+			t.Setenv("LIVEKIT_KEY", tc.key)
+			t.Setenv("LIVEKIT_SECRET", tc.secret)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("LIVEKIT_KEY=%q LIVEKIT_SECRET=%q should be rejected in production", tc.key, tc.secret)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error should mention %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// LiveKit 占位/过短凭据在开发环境同样拒绝：它们直接签发房间 token。
+func TestLoadRejectsPlaceholderLiveKitCredentials(t *testing.T) {
+	cases := []struct {
+		name   string
+		key    string
+		secret string
+		want   string
+	}{
+		{name: "sample placeholder", key: "change-me", secret: "change-me", want: "LIVEKIT_KEY"},
+		{name: "api key word", key: "api-key", secret: testProductionLiveKitSec, want: "LIVEKIT_KEY"},
+		{name: "placeholder prefix", key: testProductionLiveKitKey, secret: "please-change-me-" + strings.Repeat("0", 32), want: "LIVEKIT_SECRET"},
+		{name: "secret too short", key: testProductionLiveKitKey, secret: "short-livekit-secret", want: "LIVEKIT_SECRET"},
+		{name: "key too short", key: "lk", secret: testProductionLiveKitSec, want: "LIVEKIT_KEY"},
+		{name: "only key configured", key: testProductionLiveKitKey, secret: "", want: "configured together"},
+		{name: "only secret configured", key: "", secret: testProductionLiveKitSec, want: "configured together"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			t.Setenv("LIVEKIT_KEY", tc.key)
+			t.Setenv("LIVEKIT_SECRET", tc.secret)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("LIVEKIT_KEY=%q LIVEKIT_SECRET=%q should be rejected", tc.key, tc.secret)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error should mention %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestIsPlaceholderSecret(t *testing.T) {
+	placeholders := []string{
+		"", "   ", "change-me", "CHANGE-ME", "changeme", "please-change-me",
+		"default-secret", "admin", "password", "test", "example", "api_key",
+		"change-me-123", strings.Repeat("f", 64),
+	}
+	for _, v := range placeholders {
+		if !isPlaceholderSecret(v) {
+			t.Fatalf("isPlaceholderSecret(%q) = false, want true", v)
+		}
+	}
+	strong := []string{
+		testProductionJWTKey,
+		testProductionLiveKitKey,
+		testProductionLiveKitSec,
+		"9f2c7ab41e8d6503b1f47c9a2e5d8036",
+	}
+	for _, v := range strong {
+		if isPlaceholderSecret(v) {
+			t.Fatalf("isPlaceholderSecret(%q) = true, want false", v)
+		}
 	}
 }
 
@@ -253,19 +435,45 @@ func TestEffectiveDSNPriority(t *testing.T) {
 	}
 }
 
+// 生产环境测试用的强密钥常量（仅测试值，不具备任何真实部署意义）。
+const (
+	testProductionJWTKey     = "d4f8a1c62b9e0537af81c4d29e6b0f37a1c58d2e94b7f06a3c5d8e1b2a4f6079"
+	testProductionLiveKitKey = "API7f2a9c4d1e8b"
+	testProductionLiveKitSec = "6b1f9c4a7d2e8053f6a1c9b4d7e2085a3c6f9b1d4e7082a5c8b3f6d9e0124a7c"
+	testProductionMetricsTok = "b0f3c7a91d5e2846"
+)
+
+// setValidProductionEnv 填好生产必填项（强密钥），供各测试按需挖掉某一项。
+func setValidProductionEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("STORAGE_ENCRYPT_KEY", strings.Repeat("ab", 32))
+	t.Setenv("JWT_KEY", testProductionJWTKey)
+	t.Setenv("LIVEKIT_KEY", testProductionLiveKitKey)
+	t.Setenv("LIVEKIT_SECRET", testProductionLiveKitSec)
+	t.Setenv("METRICS_TOKEN", testProductionMetricsTok)
+}
+
 func clearConfigEnv(t *testing.T) {
 	t.Helper()
+	// 必须覆盖 Config 的全部 env 字段：漏一个（例如 METRICS_TOKEN）就会让
+	// “生产必填校验”类测试被宿主机环境悄悄喂饱，静默失效。
 	keys := []string{
-		"APP_ENV", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_PATH", "DB_DSN", "DB_WAL", "TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN",
-		"JWT_KEY", "JWT_KEY_TTL", "SFU_PROVIDER", "SERVER_PORT", "STATIC_DIR", "CORS_ORIGIN", "GIN_MODE",
+		"APP_ENV", "GOSPEAK_ENV_FILE",
+		"DB_TYPE", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_PATH", "DB_DSN", "DB_WAL", "TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN",
+		"JWT_KEY", "JWT_KEY_TTL", "JWT_ACCESS_TTL", "JWT_REFRESH_TTL", "BCRYPT_COST",
+		"SFU_PROVIDER", "LIVEKIT_HOST", "LIVEKIT_PUBLIC_URL", "LIVEKIT_KEY", "LIVEKIT_SECRET",
+		"OAUTH_AUTO_CREATE_USER",
+		"SERVER_PORT", "STATIC_DIR", "CORS_ORIGIN", "GIN_MODE", "WS_ALLOWED_ORIGINS", "TRUSTED_PROXIES",
 		"TLS_CERT", "TLS_KEY",
+		"ACCESS_COOKIE_NAME", "REFRESH_COOKIE_NAME", "COOKIE_DOMAIN", "COOKIE_PATH", "COOKIE_SECURE", "COOKIE_SAMESITE",
 		"LOG_LEVEL", "LOG_FORMAT", "LOG_OUTPUT", "LOG_FILE", "LOG_CALLER",
-		"NATS_SUBJECT_PREFIX", "NATS_NAME", "NATS_CONNECT_TIMEOUT", "NATS_EMBEDDED_PORT", "NATS_STORE_DIR",
+		"NATS_SUBJECT_PREFIX", "NATS_NAME", "NATS_CONNECT_TIMEOUT", "NATS_EMBEDDED_PORT", "NATS_WAL_PATH", "NATS_STORE_DIR",
+		"METRICS_TOKEN",
 		"EMAIL_ENABLED", "SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_FROM_NAME",
 		"EMAIL_CODE_TTL", "EMAIL_SEND_COOLDOWN", "EMAIL_CODE_SECRET",
 		"STORAGE_TYPE", "STORAGE_ENDPOINT", "STORAGE_BUCKET", "STORAGE_REGION", "STORAGE_ACCESS_KEY",
 		"STORAGE_SECRET_KEY", "STORAGE_PUBLIC_BASE_URL", "STORAGE_PATH_PREFIX", "STORAGE_LOCAL_DIR", "STORAGE_ENCRYPT_KEY",
-		"LIVEKIT_HOST", "LIVEKIT_KEY", "LIVEKIT_SECRET",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")

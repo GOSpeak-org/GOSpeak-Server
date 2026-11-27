@@ -294,9 +294,16 @@ func openLogFile(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("create log dir: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	// 0o600：日志里含 token、IP、user_uuid，只允许运行用户读写。
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open log file: %w", err)
+	}
+	// 已存在的旧文件不会因 O_CREATE 的 mode 改变权限（历史版本按 0o644 创建），
+	// 这里显式收紧，保证升级后同机其他用户也读不到。
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("restrict log file permissions: %w", err)
 	}
 	return f, nil
 }

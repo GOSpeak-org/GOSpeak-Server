@@ -64,6 +64,35 @@ normalize_domain() {
   printf '%s' "$d"
 }
 
+# ── 密钥强度判定（与 Go 侧 config.Validate 的语义保持一致）─────────────────
+# 占位值（文档/样例里出现过的写法）视同未配置：它们能被公开检索到，
+# 等于把签名密钥公开。返回 0 = 该值不可用（空/占位/低熵）。
+weak_secret() {
+  local v lower first
+  v="$(printf '%s' "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  [[ -z "$v" ]] && return 0
+  lower="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    change-me|change_me|changeme|changeit|please-change-me|please_change_me|pleasechangeme|\
+    default|default-secret|default_secret|replace-me|replace_me|replaceme|\
+    your-secret|your_secret|yoursecret|secret|password|passwd|admin|root|\
+    test|demo|example|sample|placeholder|todo|fixme|\
+    jwt-key|jwtkey|jwt_secret|livekit-key|livekit_key|livekit-secret|livekit_secret|\
+    api-key|api_key|apikey|api-secret|api_secret)
+      return 0 ;;
+  esac
+  case "$lower" in
+    *change-me*|*change_me*|*changeme*|*please-change*|*please_change*|*replace-me*|*replace_me*|\
+    *your-secret*|*your_secret*|*default-secret*|*default_secret*|*placeholder*|\
+    *example-secret*|*example_secret*)
+      return 0 ;;
+  esac
+  # 全同字符（"aaaaaaaa…"）长度够但可预测。
+  first="${lower:0:1}"
+  [[ -z "${lower//$first/}" ]] && return 0
+  return 1
+}
+
 # ── 档位判定 ────────────────────────────────────────────────────────────────
 # COMPOSE_PROFILES 只对全档位编排（docker-compose.standard.yml）生效；
 # 精简编排（docker-compose.yml）忽略它，等价于 app,livekit 两档。
@@ -157,15 +186,24 @@ check_consistency() {
     return $rc
   fi
 
+  # LiveKit 凭据直接签房间 token：空值/占位值/过短在生产都会被配置校验拒绝，
+  # 这里提前拦下来，比等容器反复重启再翻日志便宜。
   local key secret
   key="$(env_get LIVEKIT_KEY "$ENV_FILE")"
   secret="$(env_get LIVEKIT_SECRET "$ENV_FILE")"
   if [[ -z "$key" || -z "$secret" ]]; then
-    echo "  [x] $ENV_FILE 缺少 LIVEKIT_KEY / LIVEKIT_SECRET" >&2; rc=1
-  elif [[ "$key" == "change-me" || "$secret" == "change-me" ]]; then
-    echo "  [x] $ENV_FILE 的 LiveKit 密钥仍是占位值 change-me" >&2; rc=1
+    echo "  [x] $ENV_FILE 缺少 LIVEKIT_KEY / LIVEKIT_SECRET（compose 部署需要：用于注入 LiveKit 容器并签发房间 token）" >&2
+    echo "      仅通过管理后台维护 LiveKit 密钥的部署可忽略此项；compose 部署请修复：./init.sh --force" >&2
+    rc=1
+  elif weak_secret "$key" || weak_secret "$secret"; then
+    echo "  [x] $ENV_FILE 的 LiveKit 密钥仍是占位值/低熵值（change-me 等），生产启动会被拒绝" >&2
+    echo "      修复：./init.sh --force 重新生成" >&2
+    rc=1
+  elif (( ${#key} < 8 )) || (( ${#secret} < 32 )); then
+    echo "  [x] $ENV_FILE 的 LiveKit 密钥过短：KEY 至少 8 位、SECRET 至少 32 位（当前 ${#key}/${#secret}）" >&2
+    rc=1
   else
-    echo "  [ok] $ENV_FILE 已配置 LiveKit 密钥（key=${key:0:12}...）"
+    echo "  [ok] $ENV_FILE 已配置 LiveKit 强密钥（key=${key:0:12}...）"
   fi
 
   # 域名：留空是正常形态（Caddy 只听 :80 / 已有反代），非空时打印生效值。
@@ -200,7 +238,7 @@ check_consistency() {
   metrics_token="$(env_get METRICS_TOKEN "$ENV_FILE")"
   if [[ -z "$metrics_token" ]]; then
     if [[ "$app_env" == "prod" || "$app_env" == "production" ]]; then
-      echo "  [x] $ENV_FILE 是生产环境（APP_ENV=$app_env）但 METRICS_TOKEN 为空，应用启动会直接失败" >&2
+      echo "  [x] $ENV_FILE 是生产环境（APP_ENV=${app_env}）但 METRICS_TOKEN 为空，应用启动会直接失败" >&2
       echo "      修复：./init.sh --force 重新生成，或在 $ENV_FILE 补一行 METRICS_TOKEN=<随机字符串>" >&2
       rc=1
     else
@@ -210,12 +248,68 @@ check_consistency() {
     echo "  [ok] $ENV_FILE 已设置 METRICS_TOKEN（APP_ENV=${app_env:-dev}）"
   fi
 
+  # JWT_KEY：生产必须显式强值。占位值（please-change-me / change-me 等）会让
+  # 「照样例部署」直接等于公开 JWT 签名密钥，Go 侧校验现在会拒绝，这里提前报。
+  if [[ "$app_env" == "prod" || "$app_env" == "production" ]]; then
+    local jwt_key
+    jwt_key="$(env_get JWT_KEY "$ENV_FILE")"
+    if weak_secret "$jwt_key"; then
+      echo "  [x] $ENV_FILE 的 JWT_KEY 为空或仍是占位值/低熵值，生产启动会被拒绝" >&2
+      echo "      修复：./init.sh --force 重新生成，或填 openssl rand -hex 32 的输出" >&2
+      rc=1
+    elif (( ${#jwt_key} < 32 )); then
+      echo "  [x] $ENV_FILE 的 JWT_KEY 只有 ${#jwt_key} 位，生产要求至少 32 位" >&2
+      rc=1
+    else
+      echo "  [ok] $ENV_FILE 的 JWT_KEY 是 ${#jwt_key} 位强值"
+    fi
+  fi
+
+  # 容器凭据：compose 里已改为 ${VAR:?} 必填（不再有 gospeak / rustfsadmin / admin
+  # 这类公开默认值），缺了 up 会直接失败；这里顺便拦住历史 .env 里的弱口令。
+  local pg_pw rustfs_key rustfs_secret grafana_pw
+  if has_profile postgres; then
+    pg_pw="$(env_get POSTGRES_PASSWORD "$ENV_FILE")"
+    if weak_secret "$pg_pw" || (( ${#pg_pw} < 16 )); then
+      echo "  [x] 已启用 postgres 档位，但 $ENV_FILE 的 POSTGRES_PASSWORD 为空/弱口令/少于 16 位" >&2
+      echo "      修复：./init.sh --force（生成随机强口令）" >&2
+      rc=1
+    else
+      echo "  [ok] POSTGRES_PASSWORD 已是随机强口令"
+    fi
+  fi
+  if has_profile rustfs; then
+    rustfs_key="$(env_get RUSTFS_ACCESS_KEY "$ENV_FILE")"
+    rustfs_secret="$(env_get RUSTFS_SECRET_KEY "$ENV_FILE")"
+    if weak_secret "$rustfs_key" || (( ${#rustfs_key} < 16 )); then
+      echo "  [x] 已启用 rustfs 档位，但 RUSTFS_ACCESS_KEY 为空/弱口令/少于 16 位" >&2
+      echo "      修复：./init.sh --force（生成随机强凭据）" >&2
+      rc=1
+    elif weak_secret "$rustfs_secret" || (( ${#rustfs_secret} < 32 )); then
+      echo "  [x] 已启用 rustfs 档位，但 RUSTFS_SECRET_KEY 为空/弱口令/少于 32 位" >&2
+      echo "      修复：./init.sh --force（生成随机强凭据）" >&2
+      rc=1
+    else
+      echo "  [ok] RustFS 凭据已是随机强值"
+    fi
+  fi
+  if has_profile observability; then
+    grafana_pw="$(env_get GRAFANA_ADMIN_PASSWORD "$ENV_FILE")"
+    if weak_secret "$grafana_pw" || (( ${#grafana_pw} < 16 )); then
+      echo "  [x] 已启用 observability 档位，但 GRAFANA_ADMIN_PASSWORD 为空/弱口令/少于 16 位" >&2
+      echo "      修复：./init.sh --force（生成随机强口令）" >&2
+      rc=1
+    else
+      echo "  [ok] GRAFANA_ADMIN_PASSWORD 已是随机强口令"
+    fi
+  fi
+
   # Prometheus 抓 /metrics 要带同一令牌，走文件注入免得密钥进配置文件。
   # 只有启用了 observability 档位才需要这个文件，精简档不生成也不校验。
   if has_profile observability; then
     local token_file="observability/prometheus/metrics_token"
     if [[ ! -f "$token_file" ]]; then
-      echo "  [x] 已启用 observability 档位，但缺少 $token_file：prometheus 抓取会 401" >&2
+      echo "  [x] 已启用 observability 档位，但缺少 ${token_file}：prometheus 抓取会 401" >&2
       echo "      修复：./init.sh --force（会按 .env 的档位重新生成）" >&2
       rc=1
     elif [[ "$(tr -d '\r\n' < "$token_file")" != "$metrics_token" ]]; then
@@ -289,6 +383,11 @@ METRICS_TOKEN=$(rand)
 POSTGRES_PASSWORD=$(rand)
 LIVEKIT_KEY="API$(openssl rand -hex 6)"
 LIVEKIT_SECRET=$(openssl rand -base64 48 | tr -d '/+=' | cut -c1-43)
+# 容器凭据：compose 里已改为 ${VAR:?} 必填项（不再回退 gospeak/rustfsadmin/admin），
+# 不生成就会让启用对应档位的编排直接启动失败。
+RUSTFS_ACCESS_KEY="$(openssl rand -hex 8)"
+RUSTFS_SECRET_KEY=$(rand)
+GRAFANA_ADMIN_PASSWORD=$(rand)
 
 # --force 重新生成时保留已填的域名与档位，避免每次重置都要重填。
 PREV_DOMAIN=""
@@ -306,6 +405,9 @@ sed \
   -e "s|^STORAGE_ENCRYPT_KEY=.*|STORAGE_ENCRYPT_KEY=$STORAGE_ENCRYPT_KEY|" \
   -e "s|^METRICS_TOKEN=.*|METRICS_TOKEN=$METRICS_TOKEN|" \
   -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$POSTGRES_PASSWORD|" \
+  -e "s|^RUSTFS_ACCESS_KEY=.*|RUSTFS_ACCESS_KEY=$RUSTFS_ACCESS_KEY|" \
+  -e "s|^RUSTFS_SECRET_KEY=.*|RUSTFS_SECRET_KEY=$RUSTFS_SECRET_KEY|" \
+  -e "s|^GRAFANA_ADMIN_PASSWORD=.*|GRAFANA_ADMIN_PASSWORD=$GRAFANA_ADMIN_PASSWORD|" \
   -e "s|^LIVEKIT_KEY=.*|LIVEKIT_KEY=$LIVEKIT_KEY|" \
   -e "s|^LIVEKIT_SECRET=.*|LIVEKIT_SECRET=$LIVEKIT_SECRET|" \
   "$ENV_TPL" > "$ENV_FILE"
@@ -388,7 +490,8 @@ cat <<'EOF'
   - 有域名时 Caddy 自动申请/续期证书，浏览器麦克风需要安全上下文（HTTPS）
   - 不需要为 LiveKit 配置第二个域名或证书：信令走应用同源 /livekit 反代，
     LIVEKIT_PUBLIC_URL 保持留空即可；仅独立域名或 LiveKit Cloud 时才填
-  - WebRTC 媒体走 UDP 直连，防火墙只需放通 7882/udp、7882/tcp、3478/udp
+  - WebRTC 媒体走 UDP 直连，防火墙只需放通 7882/udp、7882/tcp；
+    TURN(3478/udp) 在精简版只绑回环，确实需要 NAT 兜底时再改 compose 并放通
   - 数据备份: docker run --rm -v gospeak_gospeak-db:/data -v "$PWD":/bak alpine \
       cp /data/app.db /bak/app-backup-$(date +%F).db
 EOF

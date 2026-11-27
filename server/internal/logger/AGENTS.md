@@ -33,6 +33,8 @@ logger.WithError(err).Error("failed")
 ## Gin
 
 - 使用 `gin.New()` + `logger.GinRecovery()` + `logger.GinLogger()`
+- 访问日志的 path 必须经 `RedactRequestTarget`/`RedactRawQuery`：只放行白名单 query，其余（`access_token`/`token`/`code`/`password`/`state` 等）值替换为 `***`。LiveKit 客户端以 `/livekit/rtc/validate?access_token=<JWT>` 连接，明文落盘会被 Promtail/Loki 采集。新增需要记录的可读参数时改 `redact.go` 的 `safeQueryParams` 并补 `redact_test.go`。
+- 日志文件按 `0600` 创建（`openLogFile` 会顺带收紧历史 0644 文件）：日志含 token / IP / user_uuid。
 - `SetupGin()` 会接管 `gin.DefaultWriter` / `DefaultErrorWriter`
 - 标准库 `log` 经 `RedirectStdLog()` 转发到本模块（存量 `log.Printf` 无需立刻改完）
 

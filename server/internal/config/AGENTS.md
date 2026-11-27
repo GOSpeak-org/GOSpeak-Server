@@ -25,6 +25,12 @@
 
 `DB_TYPE` 不在白名单、非 SQLite 缺 `DB_HOST`、`SFU_PROVIDER` 非 livekit、`STORAGE_TYPE` 非 local/s3、`ACCESS_COOKIE_NAME` 与 `REFRESH_COOKIE_NAME` 相同、`COOKIE_PATH` 不以 `/` 开头、`COOKIE_SECURE`/`COOKIE_SAMESITE` 取值非法；生产环境 `STORAGE_ENCRYPT_KEY` 必须是 64 位 hex。
 
+生产环境还会拦占位/弱密钥：`JWT_KEY` / `METRICS_TOKEN` 必须显式给强值，`JWT_KEY` ≥ 32 位；`please-change-me` / `change-me` / `changeme` / `admin` 这类占位值、空值、全同字符都被 `isPlaceholderSecret` 拒绝。
+
+LiveKit 凭据是「情境校验」而非硬必填：`LIVEKIT_KEY` / `LIVEKIT_SECRET` **两项都为空是合法部署**（服务层 `ResolveConfig` 回退管理后台保存的 `sfu_configs`，env 非空才覆盖 DB，因此不能在生产强制 env）；但只要设置就必须是强值——KEY ≥ 8 位、SECRET ≥ 32 位、非占位值，且两者必须成对。
+
+`Warnings()` 与 `Validate()` 分工：Validate 拒绝启动，Warnings 返回"允许启动但需要可见"的提示（当前只有一条：生产未从 env 给 LiveKit 凭据 → 回退 DB，由 `server/gin.go` 在 logger Init 之后打到 `Config` 组件的 WARN 里）。新增此类"有兜底但会静默失败"的配置时加在 Warnings，并补 `config_test.go`。改阈值/黑名单时同步改 `config_test.go` 与 `deploy/init.sh` 的同名校验。
+
 ## 约定
 
 - 新增配置必须同时给 `env` tag、`envDefault`、并在 `Validate` 加白名单/必填校验（需要时）。

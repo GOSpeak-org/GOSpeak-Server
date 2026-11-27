@@ -131,10 +131,14 @@ services:
     image: postgres:16-alpine
     container_name: gospeak-postgres
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # 只绑本机回环：应用走容器内网 postgres:5432，数据库不需要对公网开放。
+      # 宿主机上仍可用 psql -h 127.0.0.1 -p ${POSTGRES_PORT:-5432} 调试。
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-gospeak}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gospeak}
+      # 不再给默认口令：没配就直接启动失败，避免 gospeak/gospeak 这种弱口令上线。
+      # deploy/.env 由 ./init.sh 生成随机强口令。
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required - run ./init.sh to generate deploy/.env}
       POSTGRES_DB: ${POSTGRES_DB:-gospeak}
     volumes:
       - postgres-data:/var/lib/postgresql/data
@@ -154,9 +158,10 @@ services:
       - "9000:9000"   # S3 API
       - "9001:9001"   # Web 控制台
     environment:
-      # ⚠️ 生产环境必须覆盖以下默认值，勿使用 rustfsadmin/rustfsadmin 上线
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin}
+      # 不再给默认口令（旧默认 rustfsadmin/rustfsadmin 是公开可查的弱凭据）：
+      # 未配置就直接启动失败。deploy/.env 由 ./init.sh 生成随机强凭据。
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required - run ./init.sh to generate deploy/.env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required - run ./init.sh to generate deploy/.env}
       RUSTFS_CONSOLE_ENABLE: "true"
     volumes:
       - rustfs-data:/data
@@ -204,7 +209,9 @@ services:
     container_name: gospeak-grafana
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # 不再回退到 admin/admin：Grafana 默认口令等于公告板。
+      # 未配置就直接启动失败，deploy/.env 由 ./init.sh 生成随机强口令。
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required - run ./init.sh to generate deploy/.env}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro

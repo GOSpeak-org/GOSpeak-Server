@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -57,6 +58,44 @@ func TestInitFileOutput(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "file-line") {
 		t.Fatalf("log file content=%q", b)
+	}
+
+	// 日志里含 token/IP/user_uuid，权限必须是 0600（同机其他用户不可读）。
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("log file mode = %#o, want 0600", got)
+	}
+}
+
+// 历史版本按 0644 创建的日志文件，重新打开时必须被收紧到 0600。
+func TestOpenLogFileTightensExistingPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions are not enforced on windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.log")
+	if err := os.WriteFile(path, []byte("old-line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := openLogFile(path)
+	if err != nil {
+		t.Fatalf("openLogFile: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("legacy log file mode = %#o, want 0600", got)
 	}
 }
 

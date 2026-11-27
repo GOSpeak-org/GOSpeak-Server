@@ -43,7 +43,7 @@ docker compose -f deploy/docker-compose.standard.yml up -d
 
 `init.sh` 做三件事，保证 `.env` 与 `livekit.yaml` 不会脱节：
 
-1. 以 `.env.example` 为模板生成 `.env`，随机填充 `JWT_KEY` / `STORAGE_ENCRYPT_KEY` / `POSTGRES_PASSWORD` / `LIVEKIT_KEY` / `LIVEKIT_SECRET`
+1. 以 `.env.example` 为模板生成 `.env`，随机填充 `JWT_KEY` / `STORAGE_ENCRYPT_KEY` / `METRICS_TOKEN` / `LIVEKIT_KEY` / `LIVEKIT_SECRET` / `POSTGRES_PASSWORD` / `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` / `GRAFANA_ADMIN_PASSWORD`
 2. 归一 `livekit/livekit.yaml`：剥离硬编码 `keys` 与 `webhook.api_key`，密钥统一由 compose 从 `.env` 注入
 3. 校验一致性（含 `deploy/Caddyfile` 存在性与注入表达式），不一致直接失败退出
 
@@ -56,7 +56,7 @@ docker compose -f deploy/docker-compose.standard.yml up -d
 | `./init.sh --force` | 重新生成（保留已填的 `GOSPEAK_DOMAIN`，`edge` 不重复追加） |
 | `./init.sh --check` | 只校验不写文件，CI 也用它；没有 `.env` 也能通过 |
 
-手动方式：`cp .env.example .env` 后至少修改 `JWT_KEY` / `LIVEKIT_KEY` / `LIVEKIT_SECRET` / `STORAGE_ENCRYPT_KEY`，并确保 `livekit/livekit.yaml` 的 `keys` 为 `{}`（跑 `./init.sh --check` 可自检）。
+手动方式：`cp .env.example .env` 后至少填 `JWT_KEY` / `STORAGE_ENCRYPT_KEY` / `METRICS_TOKEN`（示例文件里都是**空值**，空值或占位值在 `APP_ENV=prod` 下会被启动校验直接拒绝）。`LIVEKIT_KEY` / `LIVEKIT_SECRET` 是 **env 优先、可留空**：留空时应用回退使用管理后台保存的 LiveKit 配置（启动会打一条 WARN）；但容器化部署仍建议填写，因为 compose 要用它们注入 LiveKit 容器的 `LIVEKIT_KEYS`，留空会导致 LiveKit 容器起不来。叠加 postgres/rustfs/observability 档位时还要填 `POSTGRES_PASSWORD` / `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` / `GRAFANA_ADMIN_PASSWORD`（compose 里是 `${VAR:?}` 必填项，缺了 `up` 直接失败）。并确保 `livekit/livekit.yaml` 的 `keys` 为 `{}`（跑 `./init.sh --check` 可自检）。
 
 ---
 
@@ -211,7 +211,9 @@ docker compose -f deploy/docker-compose.standard.yml up -d   # 只有全档位�
 | 3478 | UDP | LiveKit | TURN 中继，NAT 严格时靠它 |
 | 8998 | TCP | gospeak | 应用端口，仅自有反代场景需要可达（不要直接暴露公网） |
 
-**全档位（`docker-compose.standard.yml`）下不需要再开 7880 / 7881。** 7880 是 LiveKit 信令，在全档位 compose 里只绑到宿主机回环（`127.0.0.1:7880`），供本机 `pnpm dev` 调试直连，**不对公网开放**；浏览器经应用同源的 `/livekit` 访问它，7881 不再发布。**注意精简版 `docker-compose.yml` 仍以 `7880:7880` / `7881:7881` 对公网发布，生产请勿使用精简版或直接暴露这两个端口。**
+**两档编排都不对公网发布 7880 / 7881。** 7880 是 LiveKit 信令，只绑宿主机回环（`127.0.0.1:7880`），供本机 `pnpm dev` 调试直连；浏览器经应用同源的 `/livekit` 访问它。7881 是 RTC over TCP + TLS 入口，本编排没给 LiveKit 配证书，精简版也只绑回环。所以公网只需要放行 7882（媒体）和按需的 3478（TURN）。
+
+**TURN（3478/udp）默认只在全档位版对公网发布**：媒体主通道是 7882/udp，TURN 仅 NAT 严格场景才需要。精简版把 3478 绑到回环，确实需要 TURN 兜底时把 `deploy/docker-compose.yml` 里那行改成 `3478:3478/udp`，再放行防火墙。
 
 Ubuntu 防火墙示例：
 
@@ -222,6 +224,7 @@ ufw allow 443/tcp
 ufw allow 443/udp
 ufw allow 7882/tcp
 ufw allow 7882/udp
+# TURN：仅全档位版发布到公网，或用精简版并手动改回 3478:3478/udp 时才需要
 ufw allow 3478/udp
 ```
 
@@ -242,9 +245,13 @@ ufw allow 3478/udp
 | `GOSPEAK_PORT` | `8998` | 宿主机映射端口（自有反代 / Dokploy 指向这里；Caddy 档位可忽略） |
 | `LIVEKIT_HOST` | `ws://livekit:7880` | 后端访问 LiveKit 的内网地址，容器部署不要改 |
 | `LIVEKIT_PUBLIC_URL` | **空** | 下发给浏览器的 `serverUrl`。留空即按请求自动推导为同源 `/livekit` |
-| `LIVEKIT_KEY` / `LIVEKIT_SECRET` | 随机值 | 唯一密钥来源，compose 注入 LiveKit 容器，`livekit.yaml` 不存凭据 |
+| `LIVEKIT_KEY` / `LIVEKIT_SECRET` | 随机值（可留空） | compose 注入 LiveKit 容器，`livekit.yaml` 不存凭据。应用侧 **env 优先**：两项都留空时回退管理后台（`sfu_configs`）保存的配置，启动打 WARN；**一旦设置就必须是强值**（KEY ≥ 8 位、SECRET ≥ 32 位、非占位值、必须成对）。容器化部署仍需填写，否则 LiveKit 容器缺少 `LIVEKIT_KEYS` 起不来 |
+| `JWT_KEY` | 随机值 | 生产必填，**至少 32 位**；`please-change-me` / `change-me` / `changeme` 等占位值与空值都会被启动校验拒绝（`openssl rand -hex 32` 生成） |
 | `STORAGE_ENCRYPT_KEY` | — | 生产必填，64 位 hex，加密存储配置里的敏感字段 |
 | `METRICS_TOKEN` | 随机值 | 生产必填，`/metrics` 的 Bearer token（`init.sh` 自动生成）；dev 留空 = 免鉴权，prod 留空启动即失败 |
+| `POSTGRES_PASSWORD` | **必填** | 启用 `postgres` 档位时 compose 用 `${POSTGRES_PASSWORD:?}` 强制要求，没有默认口令；`init.sh` 生成随机值，Postgres 端口只绑 `127.0.0.1` |
+| `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` | **必填** | 启用 `rustfs` 档位时同上（不再回退 `rustfsadmin/rustfsadmin`），`init.sh` 生成 |
+| `GRAFANA_ADMIN_PASSWORD` | **必填** | 启用 `observability` 档位时同上（不再回退 `admin/admin`），`init.sh` 生成 |
 
 ### 4.1 LiveKit 地址：为什么默认留空
 
@@ -265,7 +272,9 @@ ufw allow 3478/udp
 
 ### 4.2 密钥只有一份
 
-`deploy/.env` 的 `LIVEKIT_KEY` / `LIVEKIT_SECRET` 是唯一来源。compose 以 `LIVEKIT_KEYS` / `LIVEKIT_WEBHOOK_API_KEY` 环境变量注入 LiveKit 容器，`livekit/livekit.yaml` 内 `keys: {}` 不再硬编码任何凭据，因此不存在「`.env` 与 yaml 两侧 key 不一致」的问题。
+`deploy/.env` 的 `LIVEKIT_KEY` / `LIVEKIT_SECRET` 是 **compose 部署下的唯一注入来源**：compose 以 `LIVEKIT_KEYS` / `LIVEKIT_WEBHOOK_API_KEY` 环境变量注入 LiveKit 容器，`livekit/livekit.yaml` 内 `keys: {}` 不再硬编码任何凭据，因此不存在「`.env` 与 yaml 两侧 key 不一致」的问题。
+
+应用侧（签发房间 token）的优先级是 **env > 管理后台**：`LIVEKIT_KEY` / `LIVEKIT_SECRET` 两项都为空时不报错，运行时回退到管理后台保存的 `sfu_configs` 记录，并在启动日志里打一条 WARN；如果管理后台也没配，签发房间 token 会失败。这条路径用于「密钥只在管理后台维护」的部署形态，不要把 env 留空当成默认做法。
 
 LiveKit 1.13 起 `webhook.api_key` 必须显式指定且必须存在于 keys 中，否则容器启动即失败（`api_key is required to use webhooks`）。compose 已自动注入。
 
@@ -388,6 +397,8 @@ POSTGRES_PASSWORD=<同一个密码>
 
 `DB_PASSWORD` 与 `POSTGRES_PASSWORD` 必须一致：前者给应用用，后者给容器初始化用。**已有的 SQLite 数据不会自动迁移**，需要手动导出。
 
+`POSTGRES_PASSWORD` 现在是 compose 必填项（不再回退 `gospeak/gospeak`）：`./init.sh` 会生成随机强口令，手填时也要写成强值并与 `DB_PASSWORD` 保持一致。Postgres 端口只绑宿主机回环（`127.0.0.1:5432`），应用走容器内网 `postgres:5432`。
+
 ### RustFS 对象存储
 
 ```ini
@@ -401,7 +412,7 @@ RUSTFS_ACCESS_KEY=<和上面一致>
 RUSTFS_SECRET_KEY=<和上面一致>
 ```
 
-生产环境必须设置 `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY`，不要用默认的 `rustfsadmin/rustfsadmin`。
+`RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` 现在是**必填项**：compose 用 `${VAR:?}` 声明，未设置时 `up` 直接报错退出，不再回退到公开的 `rustfsadmin/rustfsadmin`。`init.sh` 会生成随机值，务必把 `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` 写成与它们完全一致的值，否则应用侧 S3 鉴权会失败。
 
 ### 可观测栈
 
@@ -410,7 +421,7 @@ COMPOSE_PROFILES=app,livekit,edge,observability
 ```
 
 - Prometheus：`http://localhost:9090`
-- Grafana：`http://localhost:3000`（默认 `admin/admin`，预置 GOSpeak Overview Dashboard 与 Prometheus/Loki 数据源）
+- Grafana：`http://localhost:3000`（用户名 `GRAFANA_ADMIN_USER`，口令取 `GRAFANA_ADMIN_PASSWORD`——由 `init.sh` 生成随机值，不再回退 `admin/admin`；预置 GOSpeak Overview Dashboard 与 Prometheus/Loki 数据源）
 - Alertmanager：`http://localhost:9093`
 - Loki：`http://localhost:3100`；Promtail 自动采集所有 Docker 容器 stdout 日志
 - 应用暴露 `GET /metrics`；设置 `METRICS_TOKEN` 后需要 `Authorization: Bearer <token>`
@@ -424,11 +435,16 @@ COMPOSE_PROFILES=app,livekit,edge,observability
 ## 8. 发布前 Checklist
 
 - [ ] `./init.sh --check` 通过（确认 `.env` 与 `livekit.yaml` 一致、`Caddyfile` 存在）
-- [ ] `JWT_KEY` / `LIVEKIT_KEY` / `LIVEKIT_SECRET` / `STORAGE_ENCRYPT_KEY` 已是随机值（`init.sh` 自动生成）
+- [ ] `JWT_KEY` / `STORAGE_ENCRYPT_KEY` 已是随机值（`init.sh` 自动生成）
+- [ ] `JWT_KEY` ≥ 32 位且不是 `please-change-me` / `change-me` 这类占位值（否则 `APP_ENV=prod` 启动即失败）
+- [ ] `LIVEKIT_KEY` / `LIVEKIT_SECRET` 要么已填随机强值（SECRET ≥ 32 位、非占位值、成对），要么确认管理后台已配好 LiveKit 配置（env 留空会回退并打 WARN；两者都没有则签 token 失败）
+- [ ] 叠加 postgres / rustfs / observability 档位时，`POSTGRES_PASSWORD` / `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` / `GRAFANA_ADMIN_PASSWORD` 已填（compose 里是必填项，缺了 `up` 直接失败）
 - [ ] `LIVEKIT_PUBLIC_URL` 保持留空（除非确实用独立域名或 LiveKit Cloud）
 - [ ] 有域名时 `GOSPEAK_DOMAIN` 已填、`COMPOSE_PROFILES` 含 `edge`，且用 `-f deploy/docker-compose.standard.yml` 启动
 - [ ] 已有反代时 `COMPOSE_PROFILES` **不含** `edge`，反代已指向 `gospeak:8998`
-- [ ] 防火墙放行 80/443、7882/tcp、7882/udp、3478/udp（云安全组同步）
+- [ ] 防火墙放行 80/443、7882/tcp、7882/udp；需要 TURN 兜底时再放行 3478/udp（云安全组同步）
+- [ ] 日志卷权限受限：容器内 `/app/logs` 下的文件是 `0600`（同机其他用户读不到 token/IP/user_uuid）
+- [ ] 抽查访问日志：`/livekit/rtc/validate` 等请求里的 `access_token` 已脱敏成 `***`，不是明文 JWT
 - [ ] 默认管理员密码已改（默认 `admin123`）
 - [ ] 叠加 postgres 时 `DB_PASSWORD` 非默认且与 `POSTGRES_PASSWORD` 一致
 - [ ] `CORS_ORIGIN` 设成你的域名，不是 `*`

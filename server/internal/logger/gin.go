@@ -19,7 +19,7 @@ func GinLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		path := c.Request.URL.Path
-		raw := c.Request.URL.RawQuery
+		rawQuery := c.Request.URL.RawQuery
 
 		c.Next()
 
@@ -31,9 +31,9 @@ func GinLogger() gin.HandlerFunc {
 		if size < 0 {
 			size = 0
 		}
-		if raw != "" {
-			path = path + "?" + raw
-		}
+		// 敏感 query（LiveKit 的 access_token 房间 JWT、OAuth code、password 等）
+		// 绝不能明文落盘：记录前统一脱敏，只放行白名单参数（见 RedactRawQuery）。
+		path = RedactRequestTarget(path, rawQuery)
 
 		entry := WithFields(Fields{
 			"component":  "HTTP",
