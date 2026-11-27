@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"GOSpeak/internal/config"
+	"GOSpeak/internal/logger"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
@@ -22,6 +23,9 @@ const (
 	EmailSceneResetPassword = "reset_password"
 	EmailSceneBindEmail     = "bind_email"
 	EmailSceneChangeEmail   = "change_email"
+
+	// maxEmailCodeAttempts 单个验证码允许的最大错误次数。
+	maxEmailCodeAttempts = 5
 )
 
 type EmailVerificationService struct {
@@ -150,7 +154,7 @@ func (s *EmailVerificationService) VerifyCode(email, scene, code string) error {
 	if time.Now().After(record.ExpiresAt) {
 		return pkg.NewAppError(pkg.EMAIL_CODE_EXPIRED)
 	}
-	if record.AttemptCount >= 5 {
+	if record.AttemptCount >= maxEmailCodeAttempts {
 		return pkg.NewAppError(pkg.EMAIL_CODE_MAX_ATTEMPTS)
 	}
 
@@ -159,12 +163,7 @@ func (s *EmailVerificationService) VerifyCode(email, scene, code string) error {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	if record.CodeHash != s.hashCode(code, email, scene, cfg.EmailCodeSecret) {
-		record.AttemptCount++
-		_ = s.repo.Update(record)
-		if record.AttemptCount >= 5 {
-			return pkg.NewAppError(pkg.EMAIL_CODE_MAX_ATTEMPTS)
-		}
-		return pkg.NewAppError(pkg.EMAIL_CODE_INVALID)
+		return s.recordFailedAttempt(record)
 	}
 	now := time.Now()
 	record.UsedAt = &now
@@ -172,6 +171,24 @@ func (s *EmailVerificationService) VerifyCode(email, scene, code string) error {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	return nil
+}
+
+// recordFailedAttempt 原子累加错误次数，并把结果翻译成对外错误码。
+// 写库失败必须上抛 INTERNAL_ERROR：旧实现吞掉错误会让计数不增长，
+// 攻击者可以无限次爆破验证码。
+func (s *EmailVerificationService) recordFailedAttempt(record *model.EmailVerificationCode) error {
+	if record == nil {
+		return pkg.NewAppError(pkg.EMAIL_CODE_INVALID)
+	}
+	count, ok, err := s.repo.IncrementAttemptCount(record.ID, maxEmailCodeAttempts)
+	if err != nil {
+		logger.WithComponent("EmailVerification").Errorf("[email-verification] increment attempt_count failed: id=%d err=%v", record.ID, err)
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "failed to record verification attempt")
+	}
+	if !ok || count >= maxEmailCodeAttempts {
+		return pkg.NewAppError(pkg.EMAIL_CODE_MAX_ATTEMPTS)
+	}
+	return pkg.NewAppError(pkg.EMAIL_CODE_INVALID)
 }
 
 func (s *EmailVerificationService) VerifyRegisterEmail(email, code string) error {

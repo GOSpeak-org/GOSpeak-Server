@@ -178,7 +178,11 @@ func (s *OAuthService) HandleCallback(providerName, code, codeVerifier string) (
 		}
 		oauthAccount.AccessToken = accessToken
 		oauthAccount.RefreshToken = refreshToken
-		s.accountRepo.Update(oauthAccount)
+		if err := s.accountRepo.Update(oauthAccount); err != nil {
+			// 不记录错误原文：GORM 的 SQL 错误会带绑定参数，可能包含 access/refresh token。
+			logger.WithComponent("OAuth").Warnf("persist oauth token failed: provider=%s", providerName)
+			return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "failed to persist oauth token")
+		}
 		return s.buildAuthResponse(user)
 	}
 

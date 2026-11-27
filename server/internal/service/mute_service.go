@@ -146,32 +146,65 @@ func (s *MuteService) IsMutedByIdentity(identity string) (bool, *model.Mute, err
 	return muted, mute, nil
 }
 
-// IsMutedBatch 按用户 UUID 批量检查生效禁言，返回 uuid -> muted 映射。
-func (s *MuteService) IsMutedBatch(userUUIDs []string) (map[string]bool, error) {
-	result := make(map[string]bool, len(userUUIDs))
-	var missing []string
-	now := time.Now()
-	s.cacheMu.RLock()
-	for _, u := range userUUIDs {
-		if entry, ok := s.byUserUUID[u]; ok && now.Before(entry.expires) {
-			result[u] = entry.muted
-			continue
-		}
-		missing = append(missing, u)
-	}
-	s.cacheMu.RUnlock()
-	if len(missing) == 0 {
+// IsMutedBatch 按 identity（用户名）批量检查生效禁言，返回 identity -> muted 映射。
+// 契约来自信令层：成员列表/加入房间的禁言状态按 identity 展示，旧实现直接把 identity
+// 当 user_uuid 去查 mutes 表，永远查不到，成员列表恒显示未禁言。这里先把 identity
+// 解析成 user_uuid，再用一次性 IN 查询判断，并把结果回填到 identity 缓存。
+func (s *MuteService) IsMutedBatch(identities []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(identities))
+	if len(identities) == 0 {
 		return result, nil
 	}
-	muted, err := s.muteRepo.IsMutedBatch(missing)
+	now := time.Now()
+	pending := make([]string, 0, len(identities))
+	s.cacheMu.RLock()
+	for _, identity := range identities {
+		if identity == "" {
+			continue
+		}
+		if entry, ok := s.byIdentity[identity]; ok && now.Before(entry.expires) {
+			result[identity] = entry.muted
+			continue
+		}
+		pending = append(pending, identity)
+	}
+	s.cacheMu.RUnlock()
+	if len(pending) == 0 {
+		return result, nil
+	}
+
+	users, err := s.userRepo.GetByNames(pending)
+	if err != nil {
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+	}
+	uuidByIdentity := make(map[string]string, len(pending))
+	uuids := make([]string, 0, len(pending))
+	for _, identity := range pending {
+		user, ok := users[identity]
+		if !ok || user == nil || user.UUID == "" {
+			// 查不到用户：按未禁言处理并缓存，避免每次成员列表都重复查库。
+			result[identity] = false
+			s.cacheMute("", identity, false, nil)
+			continue
+		}
+		uuidByIdentity[identity] = user.UUID
+		uuids = append(uuids, user.UUID)
+	}
+	if len(uuids) == 0 {
+		return result, nil
+	}
+
+	muted, err := s.muteRepo.IsMutedBatch(uuids)
 	if err != nil {
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	s.cacheMu.Lock()
-	for _, u := range missing {
-		isMuted := muted[u]
-		result[u] = isMuted
-		s.byUserUUID[u] = muteCacheEntry{muted: isMuted, expires: time.Now().Add(muteCacheTTL)}
+	for identity, uuid := range uuidByIdentity {
+		isMuted := muted[uuid]
+		result[identity] = isMuted
+		// 只缓存 identity 维度：byUserUUID 缓存项不带完整 mute 记录，
+		// 写进去会让 IsMuted 返回「已禁言但 mute 为 nil」。
+		s.byIdentity[identity] = muteCacheEntry{muted: isMuted, identity: identity, expires: now.Add(muteCacheTTL)}
 	}
 	s.cacheMu.Unlock()
 	return result, nil
@@ -295,17 +328,47 @@ func (s *MuteService) GetMuteStatus(userUUID string) (*model.Mute, error) {
 	return mute, nil
 }
 
-// ListActiveMutes 获取所有生效禁言
+// ListActiveMutes 获取所有生效禁言，并清理已到期记录、发布到期事件。
+//
+// 清理必须基于「同一次查询的快照 + 按 user_uuid 精确删除」：
+// 旧实现先 ListExpired 再调用独立的 DeleteExpired（各自 time.Now()），
+// 两次调用之间到期的禁言会被删除却不在 expired 列表里，
+// 结果 mute:expired 事件永久漏发，用户被删了记录但没解禁广播。
 func (s *MuteService) ListActiveMutes() ([]model.Mute, error) {
 	expired, err := s.muteRepo.ListExpired()
 	if err != nil {
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR)
 	}
-	if err := s.muteRepo.DeleteExpired(); err != nil {
-		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR)
-	}
 	for _, mute := range expired {
+		if !s.deleteExpiredSnapshot(mute) {
+			continue
+		}
 		s.notifyExpired(mute.UserUUID)
 	}
 	return s.muteRepo.ListActive()
+}
+
+// deleteExpiredSnapshot 按快照精确删除一条到期禁言，返回是否真的需要发布到期事件。
+// 删除前重新读取一次：若期间被重新禁言（记录 ID/到期时间变了）则不动新记录；
+// 删除失败只记日志（下次扫描会重试），不阻断到期事件的发布。
+func (s *MuteService) deleteExpiredSnapshot(snapshot model.Mute) bool {
+	current, err := s.muteRepo.GetByUserUUID(snapshot.UserUUID)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("[Mute] reload expired mute %s: %v", snapshot.UserUUID, err)
+		}
+		return false
+	}
+	if current.ID != snapshot.ID || current.Permanent || current.ExpiresAt == nil ||
+		current.ExpiresAt.After(*snapshot.ExpiresAt) {
+		// 期间已被重新禁言或记录已变更：不能按旧快照删除，也不应发过期事件。
+		return false
+	}
+	if err := s.muteRepo.DeleteByUserUUID(snapshot.UserUUID); err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("[Mute] delete expired mute %s: %v", snapshot.UserUUID, err)
+		}
+		// 记录可能已被并发删除；到期事件仍应发布一次（notifyExpired 有并发去重）。
+	}
+	return true
 }

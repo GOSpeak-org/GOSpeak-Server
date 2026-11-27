@@ -1,9 +1,10 @@
 package signal
 
 import (
+	"GOSpeak/internal/logger"
+	"GOSpeak/internal/notify"
 	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/ws"
-	"GOSpeak/internal/logger"
 )
 
 // disconnectCleanup 记录断连后需要执行的 SFU 清理项。
@@ -23,10 +24,10 @@ func (h *Hub) OnDisconnect(c ws.ClientMessenger) {
 	var updatedRooms []string
 	var speakingChanged []string
 	var leaveEvents []leaveEvent
-	// Leave personal room on disconnect
-	if identity := clientIdentity(c); identity != "" {
-		if h.fanout != nil {
-			h.fanout.Leave("__user:"+identity, c.ID())
+	// Leave personal rooms on disconnect（identity + user_uuid，见 personalRoomKeys）
+	if h.fanout != nil && c != nil {
+		for _, key := range personalRoomKeys(c) {
+			h.fanout.Leave(notify.UserRoom(key), c.ID())
 		}
 	}
 	h.mu.Lock()

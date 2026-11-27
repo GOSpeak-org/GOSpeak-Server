@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"GOSpeak/internal/logger"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
@@ -22,6 +23,47 @@ const (
 
 // maxJoinNicknameLen 域内昵称最大长度（按字符计）。
 const maxJoinNicknameLen = 32
+
+// inviteRedemptionFailure 表示「邀请码已不可用」：主事务会因返回错误而回滚，
+// 但失败兑换记录必须保留为审计，所以把信息带出事务后再独立写入。
+type inviteRedemptionFailure struct {
+	inviteID   uint
+	domainUUID string
+	userUUID   string
+	code       string
+	reason     string
+}
+
+func (f *inviteRedemptionFailure) Error() string {
+	return "invite code is no longer usable"
+}
+
+// recordInviteRedemptionFailure 在主事务结束（回滚）之后用独立事务写失败兑换记录。
+// 旧实现把这条记录写在必然回滚的主事务里并吞掉错误，导致失败审计永远不落库。
+func (s *InviteJoinService) recordInviteRedemptionFailure(f *inviteRedemptionFailure) {
+	if f == nil {
+		return
+	}
+	redemption := &model.DomainInviteRedemption{
+		InviteID:   f.inviteID,
+		DomainUUID: f.domainUUID,
+		UserUUID:   f.userUUID,
+		Code:       f.code,
+		Success:    false,
+		FailReason: f.reason,
+	}
+	if s.txRunner == nil {
+		if err := s.inviteRepo.CreateRedemption(redemption); err != nil {
+			logger.WithComponent("InviteJoin").Warnf("record invite redemption failure: %v", err)
+		}
+		return
+	}
+	if err := s.txRunner.WithinTx(func(tx *gorm.DB) error {
+		return repository.NewDomainInviteRepository(tx).CreateRedemption(redemption)
+	}); err != nil {
+		logger.WithComponent("InviteJoin").Warnf("record invite redemption failure: %v", err)
+	}
+}
 
 // InviteRegisterRequest 内联注册请求：注册 + 入域/提交申请。
 type InviteRegisterRequest struct {
@@ -181,11 +223,11 @@ func (s *InviteJoinService) RegisterAndJoin(req *InviteRegisterRequest) (*Invite
 			if validation.Invite.IsDisabled() {
 				reason = model.InviteFailDisabled
 			}
-			_ = inviteRepo.CreateRedemption(&model.DomainInviteRedemption{
-				InviteID: validation.Invite.ID, DomainUUID: domain.UUID, UserUUID: user.UUID,
-				Code: validation.Invite.Code, Success: false, FailReason: reason,
-			})
-			return pkg.NewAppError(pkg.INVALID_PARAMS, "invite code is no longer usable")
+			// 不能直接返回 pkg.AppError：失败审计要留痕，见 recordInviteRedemptionFailure。
+			return &inviteRedemptionFailure{
+				inviteID: validation.Invite.ID, domainUUID: domain.UUID,
+				userUUID: user.UUID, code: validation.Invite.Code, reason: reason,
+			}
 		}
 		if err := inviteRepo.CreateRedemption(&model.DomainInviteRedemption{
 			InviteID: validation.Invite.ID, DomainUUID: domain.UUID, UserUUID: user.UUID,
@@ -204,6 +246,12 @@ func (s *InviteJoinService) RegisterAndJoin(req *InviteRegisterRequest) (*Invite
 		})
 	})
 	if txErr != nil {
+		var redemptionFailure *inviteRedemptionFailure
+		if errors.As(txErr, &redemptionFailure) {
+			// 主事务已回滚，失败审计改在独立事务写入（并检查错误）。
+			s.recordInviteRedemptionFailure(redemptionFailure)
+			return nil, pkg.NewAppError(pkg.INVALID_PARAMS, redemptionFailure.Error())
+		}
 		if appErr, ok := txErr.(*pkg.AppError); ok {
 			return nil, appErr
 		}
@@ -288,11 +336,10 @@ func (s *InviteJoinService) Join(userUUID string, req *InviteJoinRequest) (*Invi
 				return err
 			}
 			if !ok {
-				_ = inviteRepo.CreateRedemption(&model.DomainInviteRedemption{
-					InviteID: inviteID, DomainUUID: domain.UUID, UserUUID: userUUID,
-					Code: code, Success: false, FailReason: model.InviteFailExhausted,
-				})
-				return pkg.NewAppError(pkg.INVALID_PARAMS, "invite code is no longer usable")
+				return &inviteRedemptionFailure{
+					inviteID: inviteID, domainUUID: domain.UUID, userUUID: userUUID,
+					code: code, reason: model.InviteFailExhausted,
+				}
 			}
 			if err := inviteRepo.CreateRedemption(&model.DomainInviteRedemption{
 				InviteID: inviteID, DomainUUID: domain.UUID, UserUUID: userUUID,
@@ -306,6 +353,11 @@ func (s *InviteJoinService) Join(userUUID string, req *InviteJoinRequest) (*Invi
 		})
 	})
 	if txErr != nil {
+		var redemptionFailure *inviteRedemptionFailure
+		if errors.As(txErr, &redemptionFailure) {
+			s.recordInviteRedemptionFailure(redemptionFailure)
+			return nil, pkg.NewAppError(pkg.INVALID_PARAMS, redemptionFailure.Error())
+		}
 		if appErr, ok := txErr.(*pkg.AppError); ok {
 			return nil, appErr
 		}

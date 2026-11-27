@@ -2,6 +2,7 @@ package signal
 
 import (
 	"GOSpeak/internal/model"
+	"GOSpeak/internal/notify"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/policy"
 	"GOSpeak/internal/sfu"
@@ -99,11 +100,16 @@ type Hub struct {
 	// pendingCleanups 是断连后延迟执行的 SFU 清理任务（key = roomKey\x00identity）。
 	// WS 抖动（切网/锁屏/代理超时/后端发布）断连时，若 grace 窗口内同一 identity 重新
 	// 加入同一房间则取消清理，避免媒体 participant 被立即移除导致「被踢」。
-	// 由 cleanupMu 保护，与 h.mu 解耦（定时器回调先取 cleanupMu、释放后再取 h.mu）。
+	// 由 cleanupMu 保护。锁序固定为 cleanupMu → h.mu：宽限清理在 cleanupMu 内做
+	// live 检查与 dispatch，重连提交在同一个 cleanupMu 内提交成员关系，
+	// 任何路径都不得在持有 h.mu 时反向获取 cleanupMu。
 	pendingCleanups map[string]*pendingCleanup
 	cleanupMu       sync.Mutex
 	// disconnectGrace 是断连到 SFU 清理的宽限期；0 表示立即清理（测试默认）。
 	disconnectGrace time.Duration
+	// hashPwd 是房间密码哈希入口；nil 时回退到 pkg.HashPassword。
+	// 测试可替换它以确定性地验证「bcrypt 不在 h.mu 内执行」。
+	hashPwd func(password string) (string, error)
 }
 
 // HubOptions 聚合 Hub 的协作依赖，由组合根在构造时一次传入。
@@ -146,6 +152,7 @@ func NewHubWithOptions(store roomStore, mStore muteStore, uStore userStore, pChe
 		emptyRoomSeen:   make(map[string]int64),
 		pendingCleanups: make(map[string]*pendingCleanup),
 		disconnectGrace: opts.DisconnectGrace,
+		hashPwd:         pkg.HashPassword,
 	}
 	h.fanout = opts.Fanout
 	h.eventBus = opts.EventBus
@@ -233,6 +240,15 @@ func (h *Hub) SetupFanout(fanout ws.Broadcaster, handler *ws.HandlerRegistry) {
 
 }
 
+// hashRoomPassword 计算房间密码哈希（bcrypt.DefaultCost，约 60–100ms）。
+// 调用方必须在 h.mu 之外执行：持全局写锁跑 bcrypt 会阻塞整机信令。
+func (h *Hub) hashRoomPassword(password string) (string, error) {
+	if h.hashPwd != nil {
+		return h.hashPwd(password)
+	}
+	return pkg.HashPassword(password)
+}
+
 // claimsIdentity 从连接上下文读取 JWT 身份；未鉴权返回空。
 func clientIdentity(c ws.ClientMessenger) string {
 	if c == nil || c.Claims() == nil {
@@ -293,13 +309,33 @@ func (h *Hub) setClientDomain(c ws.ClientMessenger, domainUUID string) {
 // and claims are available via c.Claims().
 func (h *Hub) OnConnect(c ws.ClientMessenger) error {
 	logger.WithComponent("Signal").Infof("[Signal] client connected: %s", c.ID())
-	// Join personal room for direct message delivery: __user:{identity}
-	if identity := clientIdentity(c); identity != "" {
-		if h.fanout != nil {
-			h.fanout.Join("__user:"+identity, c.ID())
+	// Join personal rooms: __user:{identity} 供私聊投递，
+	// __user:{user_uuid} 供 notify.NotifyUser 的服务端定向推送（域公告等）。
+	// 只加 identity 房间会让按 UUID 投递的通知全部落空。
+	if h.fanout != nil && c != nil {
+		for _, key := range personalRoomKeys(c) {
+			h.fanout.Join(notify.UserRoom(key), c.ID())
 		}
 	}
 	return nil
+}
+
+// personalRoomKeys 返回连接需要登记的个人房间后缀：
+// identity（用户名，兼容私聊投递）与 user_uuid（定向推送）。两者可能相同。
+func personalRoomKeys(c ws.ClientMessenger) []string {
+	if c == nil || c.Claims() == nil {
+		return nil
+	}
+	identity := c.Claims().Username
+	userUUID := c.Claims().UserUUID
+	keys := make([]string, 0, 2)
+	if identity != "" {
+		keys = append(keys, identity)
+	}
+	if userUUID != "" && userUUID != identity {
+		keys = append(keys, userUUID)
+	}
+	return keys
 }
 
 // ─── 房间创建 ───

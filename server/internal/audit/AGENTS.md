@@ -9,6 +9,7 @@
 ## 结构
 
 - **异步队列**：`queueSize = 1024`，`Log(e)` 入队立即返回，独立 `worker` 落库；队列满则丢弃并累加 `Dropped()`。
+- **并发安全**：入队的非阻塞发送必须在 `s.mu` 临界区内完成，`Stop()` 在同一把锁里 `close(queue)`；否则并发 `Log` 会 send on closed channel panic。日志 I/O 放在锁外。
 - **分页上限**：`AuditMaxLimit = 200`、`AuditDefaultLimit = 50`。
 
 ## 动作与目标白名单

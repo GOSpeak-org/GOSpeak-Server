@@ -5,6 +5,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"GOSpeak/internal/logger"
 )
 
 // StartMuteExpiryScanner 周期调用 scan（如 MuteService.ListActiveMutes），
@@ -23,9 +25,24 @@ func StartMuteExpiryScanner(ctx context.Context, scan func(), interval time.Dura
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				scan()
+				runScanSafely(scan)
 			}
 		}
 	}()
 	return func() { stopOnce.Do(func() { close(stopCh) }) }
+}
+
+// runScanSafely 执行一次到期扫描并吞掉 panic。
+// 旧实现让 scan() 直接跑在 ticker goroutine 里：一次 panic 就会打死整个 goroutine，
+// 之后禁言到期清理与解禁广播永久停止（进程看起来还活着）。
+func runScanSafely(scan func()) {
+	if scan == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			logger.WithComponent("Jobs").Errorf("[jobs] mute expiry scan panic recovered: %v", r)
+		}
+	}()
+	scan()
 }

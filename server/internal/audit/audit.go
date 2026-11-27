@@ -166,19 +166,24 @@ func (s *Service) Log(e Entry) {
 		IP:         e.IP,
 		Success:    e.Success,
 	}
+	// 非阻塞发送必须与 Stop 的 close 共用同一把锁：
+	// 若在锁外读 closed 后再发送，Stop 可能在两步之间关闭队列，
+	// 导致 send on closed channel panic（进程崩溃）。
 	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
+	if s.closed {
+		s.mu.Unlock()
 		return
 	}
 	select {
 	case s.queue <- rec:
+		s.mu.Unlock()
 		return
 	default:
-		n := s.dropped.Add(1)
-		logger.WithComponent("Audit").Warnf("[audit] queue full, dropped action=%s actor=%s target=%s dropped_total=%d", e.Action, e.ActorUUID, e.TargetID, n)
+		// 锁内不做日志 I/O：先释放锁再记录，避免慢日志阻塞 Stop。
+		s.mu.Unlock()
 	}
+	n := s.dropped.Add(1)
+	logger.WithComponent("Audit").Warnf("[audit] queue full, dropped action=%s actor=%s target=%s dropped_total=%d", e.Action, e.ActorUUID, e.TargetID, n)
 }
 
 // Dropped 返回队列满丢弃的总数。

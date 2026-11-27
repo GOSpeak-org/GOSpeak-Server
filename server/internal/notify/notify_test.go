@@ -53,6 +53,9 @@ func TestNotifyUser_TargetsPersonalRoom(t *testing.T) {
 	if len(bus.room) != 1 {
 		t.Fatalf("expected 1 room publish, got %d", len(bus.room))
 	}
+	if bus.room[0].room != UserRoom("user-uuid-1") {
+		t.Errorf("room = %q, want %q", bus.room[0].room, UserRoom("user-uuid-1"))
+	}
 	if bus.room[0].room != "__user:user-uuid-1" {
 		t.Errorf("room = %q, want %q", bus.room[0].room, "__user:user-uuid-1")
 	}

@@ -16,7 +16,19 @@ import (
 )
 
 // UserRoomPrefix 是 fanout 中按用户定向投递的伪房间前缀。
+//
+// 同一个用户在 fanout 里有两个个人房间，Hub 连接时都会加入：
+//   - "__user:{identity}"（用户名）：私聊 message 投递沿用历史语义；
+//   - "__user:{user_uuid}"：服务端定向推送（域公告等）按 UUID 投递。
+//
+// 两处房间名必须都通过 UserRoom 生成，不要再手拼前缀。
 const UserRoomPrefix = "__user:"
+
+// UserRoom 返回 fanout 中的个人房间名。传 identity（用户名）或 user_uuid 均可，
+// 二者对应不同的房间，Hub 会分别为连接登记。
+func UserRoom(identityOrUUID string) string {
+	return UserRoomPrefix + identityOrUUID
+}
 
 // EventBus 是本包依赖的最小发布面，由 bus.EventBus 满足。
 type EventBus interface {
@@ -40,7 +52,7 @@ func NotifyUser(ctx context.Context, bus EventBus, userUUID, event string, paylo
 	if _, isBytes := payload.([]byte); isBytes {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, "notify: payload must not be []byte")
 	}
-	if err := bus.PublishRoom(ctx, UserRoomPrefix+userUUID, event, payload); err != nil {
+	if err := bus.PublishRoom(ctx, UserRoom(userUUID), event, payload); err != nil {
 		return fmt.Errorf("notify user %s: %w", userUUID, err)
 	}
 	return nil
