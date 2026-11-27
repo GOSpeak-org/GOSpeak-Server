@@ -467,10 +467,13 @@ func (r *runtimeClient) stop(timeout time.Duration) {
 	}
 }
 
+// runtimeUnavailableErr 是运行层未就绪时的可操作错误（会进服务日志）。
+const runtimeUnavailableErr = "plugin runtime is not ready: install Node.js 22+ and ensure /app/plugins/bin/gospeak.runtime exists, then restart the service"
+
 func (m *Manager) RuntimeInstall(ctx context.Context, kind, version, mirror string) (bool, bool, error) {
 	r := m.currentRuntime()
 	if r == nil {
-		return false, false, errors.New("runtime not started")
+		return false, false, errors.New(runtimeUnavailableErr)
 	}
 	resp, err := r.Install(ctx, &gen.InstallRequest{Kind: kind, Version: version, Mirror: mirror})
 	if err != nil {
@@ -482,7 +485,7 @@ func (m *Manager) RuntimeInstall(ctx context.Context, kind, version, mirror stri
 func (m *Manager) RuntimeList(ctx context.Context, kind string) ([]*gen.RuntimeVersion, error) {
 	r := m.currentRuntime()
 	if r == nil {
-		return nil, errors.New("runtime not started")
+		return nil, errors.New(runtimeUnavailableErr)
 	}
 	resp, err := r.List(ctx, &gen.ListRuntimesRequest{Kind: kind})
 	if err != nil {
@@ -494,7 +497,7 @@ func (m *Manager) RuntimeList(ctx context.Context, kind string) ([]*gen.RuntimeV
 func (m *Manager) RuntimeUse(ctx context.Context, kind, version string) (bool, bool, error) {
 	r := m.currentRuntime()
 	if r == nil {
-		return false, false, errors.New("runtime not started")
+		return false, false, errors.New(runtimeUnavailableErr)
 	}
 	resp, err := r.Use(ctx, &gen.UseRuntimeRequest{Kind: kind, Version: version})
 	if err != nil {

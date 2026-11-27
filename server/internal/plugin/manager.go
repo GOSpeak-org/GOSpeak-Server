@@ -21,7 +21,9 @@ import (
 )
 
 const (
-	noNodePanic        = "plugin manager: no installed node runtime; install one in the admin page"
+	// runtimeHint 是插件运行层不可用时的可操作提示（日志与 /plugin/list 共用）。
+	// 运行层缺失只降级、不阻断启动：自托管的单二进制部署常常没有 /app/plugins。
+	runtimeHint        = "插件能力已禁用：需要 Node.js 22+，且插件运行层二进制（容器镜像自带 /app/plugins/bin/gospeak.runtime）必须存在；准备好后重启服务。"
 	credentialEnvName  = "GOSPEAK_PLUGIN_CREDENTIAL"
 	stateEnvName       = "GOSPEAK_PLUGIN_STATE_DIR"
 	defaultHeartbeat   = 30 * time.Second
@@ -154,6 +156,7 @@ type Manager struct {
 	runtime           *runtimeClient
 	runtimeCancel     context.CancelFunc
 	noRuntime         bool
+	runtimeIssue      string
 	registrationStore RegistrationStore
 	stats             statsCounters
 }
@@ -294,26 +297,92 @@ func (m *Manager) stoppedAt() time.Time {
 	return m.stopTime
 }
 
+// RuntimeStatus 是插件运行层状态快照，供管理接口提示管理员准备运行时。
+// Reason/Hint 只含固定文案与路径，不含凭据。
+type RuntimeStatus struct {
+	Ready  bool   `json:"ready"`
+	Reason string `json:"reason,omitempty"`
+	Hint   string `json:"hint,omitempty"`
+}
+
+// RuntimeStatus 返回当前运行层状态；未就绪时 Reason 说明原因。
+func (m *Manager) RuntimeStatus() RuntimeStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	status := RuntimeStatus{Ready: m.started && !m.noRuntime}
+	if !status.Ready {
+		status.Reason = m.runtimeIssue
+		status.Hint = runtimeHint
+	}
+	return status
+}
+
+// Start 启动插件运行层。
+//
+// 运行层不可用（未装 Node / 缺 runtime 二进制 / 握手失败）一律降级：记录 ERROR 并
+// 禁用插件能力，主服务照常启动。历史上这里 panic，导致裸机跑单二进制时因为缺少
+// /app/plugins 直接崩溃；容器部署（镜像自带运行层）行为不变。
 func (m *Manager) Start(ctx context.Context) error {
 	if _, _, ok := resolveNode(m.rootDir); !ok {
-		logger.WithComponent("plugin").Warn("no node runtime found; plugins will be skipped until one is installed")
-		m.mu.Lock()
-		m.noRuntime = true
-		m.mu.Unlock()
+		m.degradeRuntime("node runtime not found")
 		return nil
 	}
 	binary := m.deps.runtimeBinary()
 	if _, err := os.Stat(binary); err != nil {
-		return fmt.Errorf("plugin runtime: %w", err)
+		m.degradeRuntime("plugin runtime binary not found: " + binary)
+		return nil
 	}
 	if err := m.startRuntime(ctx, binary); err != nil {
-		panic(fmt.Sprintf("plugin manager: runtime handshake failed: %v", err))
+		m.stopFailedRuntime(m.shutdownTimeout)
+		m.degradeRuntime("plugin runtime handshake failed: " + sanitizeRuntimeError(err))
+		return nil
 	}
 	m.mu.Lock()
 	m.started = true
 	m.noRuntime = false
+	m.runtimeIssue = ""
 	m.mu.Unlock()
+	logger.WithComponent("plugin").Info("plugin runtime ready")
 	return nil
+}
+
+// degradeRuntime 标记运行层不可用并记录可操作的 ERROR；插件能力随之为空操作。
+func (m *Manager) degradeRuntime(reason string) {
+	m.mu.Lock()
+	m.started = false
+	m.noRuntime = true
+	m.runtimeIssue = reason
+	m.mu.Unlock()
+	logger.WithComponent("plugin").Errorf("plugin runtime unavailable (%s); plugins disabled, main service continues. %s", reason, runtimeHint)
+}
+
+// stopFailedRuntime 清理握手失败时残留的连接与子进程，避免留下孤儿 runtime。
+func (m *Manager) stopFailedRuntime(timeout time.Duration) {
+	m.mu.Lock()
+	rt := m.runtime
+	m.runtime = nil
+	m.runtimeCancel = nil
+	m.mu.Unlock()
+	if rt != nil {
+		rt.stop(timeout)
+	}
+}
+
+// sanitizeRuntimeError 生成可进日志/管理接口的错误摘要：单行、截断，且不包含
+// 子进程输出与环境变量，避免把插件凭据（GOSPEAK_PLUGIN_CREDENTIAL）带出去。
+func sanitizeRuntimeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	if i := strings.IndexAny(msg, "\r\n"); i >= 0 {
+		msg = strings.TrimSpace(msg[:i])
+	}
+	const maxRunes = 160
+	if runes := []rune(msg); len(runes) > maxRunes {
+		msg = string(runes[:maxRunes]) + "…"
+	}
+	return msg
 }
 
 func (m *Manager) startRuntime(ctx context.Context, binary string) error {
@@ -543,7 +612,8 @@ func startRuntimeProcess(ctx context.Context, binary, root string) (string, func
 	case addr := <-addrCh:
 		if _, _, err := net.SplitHostPort(addr); err != nil {
 			_ = stop()
-			return "", nil, fmt.Errorf("runtime did not report a valid address: %q", addr)
+			// 不回显子进程输出：它可能包含运行时打印的敏感信息。
+			return "", nil, errors.New("runtime did not report a valid listen address")
 		}
 		return addr, stop, nil
 	case <-ctx.Done():

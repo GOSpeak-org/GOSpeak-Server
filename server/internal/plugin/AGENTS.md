@@ -18,6 +18,7 @@ GOSpeak 能力插件运行层：子进程管理、gRPC 注册/API/Hook、运行�
 ## 运行时与安全约束
 
 - 根卷硬编码 `/app/plugins`；镜像 `Dockerfile` 预置 `ENV PATH=/app/plugins/runtime/bin:$PATH`。**没有插件 env**，无需在 `deploy/.env.example` 增加任何插件变量。
-- **零自动下载**：runtime 插件启动时不会下载任何版本；未安装 Node 时主程序 panic，由管理员在管理页面选择版本、下载校验并切换软链。
+- **零自动下载**：runtime 插件启动时不会下载任何版本；由管理员在管理页面选择版本、下载校验并切换软链。
+- **运行层缺失只降级、不 panic**：没有 Node（系统 PATH 与 `/app/plugins/runtime/bin/node` 都没有）或缺少 `/app/plugins/bin/gospeak.runtime` 时，`Manager.Start` 记录一条带可操作提示的 ERROR，并把 `RuntimeStatus` 置为 `Ready=false`（带 `Reason`/`Hint`），插件能力禁用、主服务照常启动。`GET /api/v1/plugin/list` 与 `/plugin/runtime/list` 的 `runtime` 字段、以及管理页据此提示安装运行时。**不要改回 panic**：裸机单二进制部署没有 `/app/plugins`，panic 会让整个服务起不来。
 - 插件进程经本地 TCP 回环 gRPC 通信，凭据由一次性文件注入（`GOSPEAK_PLUGIN_CREDENTIAL`）；插件注册后即可调用宿主能力，无需额外凭据或权限配置。
 - **拉取即信任**：市场/GitHub/本地文件上传安装后，插件直接拥有宿主全部能力；无审核、无验签、无沙箱、无运行期权限边界。文档与管理页必须显著提示这一风险，来源由管理员自行甄别。

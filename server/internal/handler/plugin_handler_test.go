@@ -13,8 +13,8 @@ import (
 	"GOSpeak/internal/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/stretchr/testify/require"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -75,7 +75,7 @@ func (f *fakePluginManager) RuntimeUse(_ context.Context, kind, version string) 
 	return kind == "node", kind == "python", nil
 }
 
-func newPluginTestEnv(t *testing.T) (*gin.Engine, *fakePluginManager, *gorm.DB) {
+func newPluginTestEnv(t *testing.T) (*gin.Engine, *fakePluginManager, *gorm.DB, *PluginHandler) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -95,7 +95,7 @@ func newPluginTestEnv(t *testing.T) (*gin.Engine, *fakePluginManager, *gorm.DB) 
 	r.GET("/runtime/list", h.RuntimeList)
 	r.POST("/runtime/install", h.RuntimeInstall)
 	r.POST("/runtime/use", h.RuntimeUse)
-	return r, mgr, db
+	return r, mgr, db, h
 }
 
 func postJSON(r *gin.Engine, path, body string) *httptest.ResponseRecorder {
@@ -107,7 +107,7 @@ func postJSON(r *gin.Engine, path, body string) *httptest.ResponseRecorder {
 }
 
 func TestPluginLifecycleAndPersistence(t *testing.T) {
-	r, mgr, db := newPluginTestEnv(t)
+	r, mgr, db, _ := newPluginTestEnv(t)
 
 	w := postJSON(r, "/install", `{"source":"https://github.com/example/demo","ref":"v1"}`)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -156,7 +156,7 @@ func countRegistrations(t *testing.T, db *gorm.DB) int64 {
 }
 
 func TestPluginListAndValidation(t *testing.T) {
-	r, _, db := newPluginTestEnv(t)
+	r, _, db, _ := newPluginTestEnv(t)
 	require.NoError(t, db.Create(&model.PluginRegistration{PluginID: "com.example.demo", Enabled: true}).Error)
 
 	req := httptest.NewRequest(http.MethodGet, "/list", nil)
@@ -174,7 +174,7 @@ func TestPluginListAndValidation(t *testing.T) {
 }
 
 func TestPluginRuntimeInstallAndUse(t *testing.T) {
-	r, mgr, _ := newPluginTestEnv(t)
+	r, mgr, _, _ := newPluginTestEnv(t)
 
 	w := postJSON(r, "/runtime/install", `{"kind":"node","version":"v20.19.0","mirror":"https://mirror"}`)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -212,4 +212,43 @@ func TestPluginRequiresManager(t *testing.T) {
 	w := postJSON(r, "/install", `{"source":"x"}`)
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 	require.Contains(t, w.Body.String(), `"code":5001`)
+}
+
+// 管理面需要知道插件运行层是否就绪：/plugin/list 与 /plugin/runtime/list 会带上
+// runtime 字段，供管理页提示「需要安装运行时」。
+func TestPluginListReportsRuntimeStatus(t *testing.T) {
+	r, _, _, h := newPluginTestEnv(t)
+	h.SetRuntimeStatusProvider(func() PluginRuntimeStatus {
+		return PluginRuntimeStatus{
+			Ready:  false,
+			Reason: "node runtime not found",
+			Hint:   "需要 Node.js 22+ 与 /app/plugins",
+		}
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/list", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"runtime"`)
+	require.Contains(t, w.Body.String(), `"ready":false`)
+	require.Contains(t, w.Body.String(), "node runtime not found")
+	require.Contains(t, w.Body.String(), "需要 Node.js 22+")
+
+	req = httptest.NewRequest(http.MethodGet, "/runtime/list?kind=node", nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"runtime"`)
+}
+
+// 未注入状态来源时保持原响应体（向后兼容，客户端可忽略新增字段）。
+func TestPluginListOmitsRuntimeStatusWithoutProvider(t *testing.T) {
+	r, _, _, _ := newPluginTestEnv(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/list", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), `"runtime"`)
 }

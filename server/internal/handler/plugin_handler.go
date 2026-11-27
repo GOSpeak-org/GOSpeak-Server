@@ -9,13 +9,36 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// PluginRuntimeStatus 是插件运行层状态快照（管理页据此提示安装运行时）。
+// 由组合根注入，避免 handler 直接依赖 internal/plugin；未注入时响应不带该字段。
+type PluginRuntimeStatus struct {
+	Ready  bool   `json:"ready"`
+	Reason string `json:"reason,omitempty"`
+	Hint   string `json:"hint,omitempty"`
+}
+
 // PluginHandler 提供插件生命周期、配置与运行时的管理入口。
 type PluginHandler struct {
-	svc *service.PluginService
+	svc           *service.PluginService
+	runtimeStatus func() PluginRuntimeStatus
 }
 
 func NewPluginHandler(svc *service.PluginService) *PluginHandler {
 	return &PluginHandler{svc: svc}
+}
+
+// SetRuntimeStatusProvider 注入运行层状态来源（组合根在装配时调用）。
+func (h *PluginHandler) SetRuntimeStatusProvider(fn func() PluginRuntimeStatus) {
+	h.runtimeStatus = fn
+}
+
+// withRuntimeStatus 在既有响应体上附加运行层状态；未注入时保持原样。
+func (h *PluginHandler) withRuntimeStatus(payload gin.H) gin.H {
+	if h.runtimeStatus == nil {
+		return payload
+	}
+	payload["runtime"] = h.runtimeStatus()
+	return payload
 }
 
 func (h *PluginHandler) requireService(c *gin.Context) bool {
@@ -66,7 +89,9 @@ func (h *PluginHandler) Install(c *gin.Context) {
 		Ref     string `json:"ref"`
 		Version string `json:"version"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	if req.Source == "" && req.URL == "" {
 		pkg.Fail(c, pkg.INVALID_PARAMS, "source or url is required")
 		return
@@ -85,7 +110,9 @@ func (h *PluginHandler) Upgrade(c *gin.Context) {
 	var req struct {
 		PluginID string `json:"plugin_id"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	id, ok := h.pluginID(c, req.PluginID)
 	if !ok {
 		return
@@ -104,7 +131,9 @@ func (h *PluginHandler) Reload(c *gin.Context) {
 	var req struct {
 		PluginID string `json:"plugin_id"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	id, ok := h.pluginID(c, req.PluginID)
 	if !ok {
 		return
@@ -123,7 +152,9 @@ func (h *PluginHandler) Uninstall(c *gin.Context) {
 	var req struct {
 		PluginID string `json:"plugin_id"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	id, ok := h.pluginID(c, req.PluginID)
 	if !ok {
 		return
@@ -150,7 +181,9 @@ func (h *PluginHandler) setEnable(c *gin.Context, enabled bool) {
 	var req struct {
 		PluginID string `json:"plugin_id"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	id, ok := h.pluginID(c, req.PluginID)
 	if !ok {
 		return
@@ -217,7 +250,7 @@ func (h *PluginHandler) List(c *gin.Context) {
 		pkg.HandleError(c, err)
 		return
 	}
-	pkg.Success(c, gin.H{"items": items})
+	pkg.Success(c, h.withRuntimeStatus(gin.H{"items": items}))
 }
 
 func (h *PluginHandler) RuntimeInstall(c *gin.Context) {
@@ -229,7 +262,9 @@ func (h *PluginHandler) RuntimeInstall(c *gin.Context) {
 		Version string `json:"version"`
 		Mirror  string `json:"mirror"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	result, err := h.svc.RuntimeInstall(c.Request.Context(), req.Kind, req.Version, req.Mirror)
 	if err != nil {
 		pkg.HandleError(c, err)
@@ -246,7 +281,9 @@ func (h *PluginHandler) RuntimeUse(c *gin.Context) {
 		Kind    string `json:"kind"`
 		Version string `json:"version"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	result, err := h.svc.RuntimeUse(c.Request.Context(), req.Kind, req.Version)
 	if err != nil {
 		pkg.HandleError(c, err)
@@ -264,5 +301,5 @@ func (h *PluginHandler) RuntimeList(c *gin.Context) {
 		pkg.HandleError(c, err)
 		return
 	}
-	pkg.Success(c, gin.H{"items": versions})
+	pkg.Success(c, h.withRuntimeStatus(gin.H{"items": versions}))
 }

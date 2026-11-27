@@ -71,6 +71,12 @@ func StartGin(env EnvEnum) error {
 		"provider": cfg.SFUProvider,
 	}).Info("logger ready")
 
+	// 配置级告警（非致命，只提示不拒绝启动）。典型场景：生产未从 env 提供
+	// LiveKit 凭据，运行时回退到管理后台保存的 sfu_configs。
+	for _, warn := range cfg.Warnings() {
+		logger.WithComponent("Config").Warn(warn)
+	}
+
 	if env == Prod || cfg.IsProduction() {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -388,6 +394,11 @@ func StartGin(env EnvEnum) error {
 	gen.RegisterPluginAPIServiceServer(grpcServer, apiSvc)
 	pluginSvc := service.NewPluginService(db, pluginManager)
 	pluginH := handler.NewPluginHandler(pluginSvc)
+	// 管理面据此提示「插件运行层未就绪、需要安装运行时」。
+	pluginH.SetRuntimeStatusProvider(func() handler.PluginRuntimeStatus {
+		status := pluginManager.RuntimeStatus()
+		return handler.PluginRuntimeStatus{Ready: status.Ready, Reason: status.Reason, Hint: status.Hint}
+	})
 
 	// 临时禁言到期扫描：ListActiveMutes 会清理过期记录并触发 onExpired（广播 + SFU 恢复）。
 	// 之前的到期清理依赖查询路径惰性触发，无定时任务时到期后订阅端会残留静音状态。
@@ -547,8 +558,10 @@ func StartGin(env EnvEnum) error {
 			logger.WithComponent("PluginAPI").Errorf("serve error: %v", err)
 		}
 	}()
+	// 插件运行层缺失不能拖垮主服务：Start 内部已降级为「插件禁用 + ERROR 日志」，
+	// 这里再兜底一次（任何返回错误都只记录，不 panic），保证裸机单二进制能起来。
 	if err := pluginManager.Start(context.Background()); err != nil {
-		panic(err)
+		logger.WithComponent("plugin").Errorf("plugin runtime init failed: %v; plugins disabled, main service continues", err)
 	}
 
 	// 优雅关闭：监听系统信号，先关 WebSocket 连接再关 HTTP
