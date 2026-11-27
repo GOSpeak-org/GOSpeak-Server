@@ -38,7 +38,7 @@ func (h *StorageHandler) GetConfig(c *gin.Context) {
 func (h *StorageHandler) TestConfig(c *gin.Context) {
 	var req service.UpdateStorageConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -63,7 +63,7 @@ func (h *StorageHandler) TestConfig(c *gin.Context) {
 func (h *StorageHandler) UpdateConfig(c *gin.Context) {
 	var req service.UpdateStorageConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 

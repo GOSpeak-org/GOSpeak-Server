@@ -21,7 +21,7 @@ func (h *ConversationHandler) List(c *gin.Context) {
 		Limit int `json:"limit"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -46,7 +46,7 @@ func (h *ConversationHandler) Messages(c *gin.Context) {
 		Limit          int    `json:"limit"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -69,7 +69,7 @@ func (h *ConversationHandler) MarkRead(c *gin.Context) {
 		ConversationID string `json:"conversation_id" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -93,7 +93,7 @@ func (h *ConversationHandler) Send(c *gin.Context) {
 		ClientNonce    string `json:"client_nonce"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 

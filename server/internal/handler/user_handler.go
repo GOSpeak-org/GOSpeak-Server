@@ -90,7 +90,7 @@ func (h *UserHandler) GetByUUID(c *gin.Context) {
 		UserUUID string `json:"user_uuid" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -120,7 +120,11 @@ func (h *UserHandler) List(c *gin.Context) {
 		ExcludeBots bool   `json:"exclude_bots"`
 		Keyword     string `json:"keyword"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	// 分页参数可选：空 body 沿用默认值，但畸形 JSON 必须报 INVALID_PARAMS，
+	// 不能像旧实现那样丢弃错误、静默当成空请求（与 room_handler 的 List 保持一致）。
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 	if req.Page <= 0 {
 		req.Page = 1
 	}
@@ -156,7 +160,7 @@ func (h *UserHandler) Delete(c *gin.Context) {
 		UserUUID string `json:"user_uuid" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -195,7 +199,7 @@ func (h *UserHandler) GetByName(c *gin.Context) {
 		Identity string `json:"identity" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -230,7 +234,7 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 		Avatar      string `json:"avatar"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -259,7 +263,7 @@ func (h *UserHandler) UpdateRole(c *gin.Context) {
 		Role     string `json:"role" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 

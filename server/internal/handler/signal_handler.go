@@ -144,7 +144,7 @@ type JoinRoomRequest struct {
 func (h *SignalHandler) GetJoinToken(c *gin.Context) {
 	var req JoinRoomRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 
@@ -252,7 +252,7 @@ func (h *SignalHandler) LivekitWebhook(c *gin.Context) {
 	}
 	var event map[string]interface{}
 	if err := json.Unmarshal(body, &event); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if h.jobs != nil {

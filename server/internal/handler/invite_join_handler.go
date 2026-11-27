@@ -31,7 +31,7 @@ func NewInviteJoinHandler(joinSvc *service.InviteJoinService, cookie *AuthCookie
 func (h *InviteJoinHandler) Register(c *gin.Context) {
 	var req service.InviteRegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	resp, err := h.joinSvc.RegisterAndJoin(&req)
@@ -60,7 +60,7 @@ type inviteJoinRequest struct {
 func (h *InviteJoinHandler) Join(c *gin.Context) {
 	var req inviteJoinRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	resp, err := h.joinSvc.Join(currentUserUUID(c), &service.InviteJoinRequest{
@@ -89,7 +89,7 @@ type domainUUIDOnlyRequest struct {
 func (h *InviteJoinHandler) MyRequest(c *gin.Context) {
 	var req domainUUIDOnlyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	view, err := h.joinSvc.MyRequest(currentUserUUID(c), req.DomainUUID)
@@ -112,7 +112,7 @@ func (h *InviteJoinHandler) MyRequest(c *gin.Context) {
 func (h *InviteJoinHandler) CancelRequest(c *gin.Context) {
 	var req domainUUIDOnlyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if err := h.joinSvc.CancelRequest(currentUserUUID(c), req.DomainUUID); err != nil {

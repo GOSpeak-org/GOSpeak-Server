@@ -25,10 +25,10 @@ type roomLayoutGetReq struct {
 }
 
 type roomLayoutSaveReq struct {
-	DomainUUID         string                  `json:"domain_uuid" binding:"required"`
+	DomainUUID         string                   `json:"domain_uuid" binding:"required"`
 	Groups             []service.RoomGroupInput `json:"groups"`
-	UngroupedPosition  int                     `json:"ungrouped_position"`
-	UngroupedRoomUUIDs []string                `json:"ungrouped_room_uuids"`
+	UngroupedPosition  int                      `json:"ungrouped_position"`
+	UngroupedRoomUUIDs []string                 `json:"ungrouped_room_uuids"`
 }
 
 func (h *RoomLayoutHandler) canManage(c *gin.Context, domainUUID string) bool {
@@ -52,7 +52,7 @@ func (h *RoomLayoutHandler) canManage(c *gin.Context, domainUUID string) bool {
 func (h *RoomLayoutHandler) Get(c *gin.Context) {
 	var req roomLayoutGetReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	view, appErr := h.svc.GetLayout(req.DomainUUID, h.canManage(c, req.DomainUUID))
@@ -74,7 +74,7 @@ func (h *RoomLayoutHandler) Get(c *gin.Context) {
 func (h *RoomLayoutHandler) Save(c *gin.Context) {
 	var req roomLayoutSaveReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {

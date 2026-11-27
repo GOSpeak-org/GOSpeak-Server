@@ -48,7 +48,7 @@ func (h *MuteHandler) CreateMute(c *gin.Context) {
 		Reason    string `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if !req.Permanent && req.Duration <= 0 {
@@ -113,7 +113,7 @@ func (h *MuteHandler) CancelMute(c *gin.Context) {
 		UserUUID string `json:"user_uuid" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if err := h.muteSvc.UnmuteUser(req.UserUUID); err != nil {
@@ -153,7 +153,7 @@ func (h *MuteHandler) GetMuteStatus(c *gin.Context) {
 		UserUUID string `json:"user_uuid" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	mute, err := h.muteSvc.GetMuteStatus(req.UserUUID)

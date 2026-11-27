@@ -38,7 +38,7 @@ func (h *DomainLayoutHandler) Save(c *gin.Context) {
 	}
 	var layout service.Layout
 	if err := c.ShouldBindJSON(&layout); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	saved, err := h.svc.SaveLayout(userUUID, &layout)

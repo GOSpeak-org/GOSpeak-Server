@@ -27,7 +27,7 @@ func (h *EmailConfigHandler) Get(c *gin.Context) {
 func (h *EmailConfigHandler) Update(c *gin.Context) {
 	var req service.UpdateEmailConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	cfg, err := h.svc.UpdateFromDTO(&req)

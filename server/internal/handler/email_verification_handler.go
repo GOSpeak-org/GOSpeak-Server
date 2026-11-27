@@ -29,7 +29,7 @@ type VerifyEmailCodeRequest struct {
 func (h *EmailVerificationHandler) SendCode(c *gin.Context) {
 	var req SendEmailCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	expiresIn, err := h.svc.SendCode(req.Email, req.Scene, c.ClientIP(), nil)
@@ -43,7 +43,7 @@ func (h *EmailVerificationHandler) SendCode(c *gin.Context) {
 func (h *EmailVerificationHandler) VerifyCode(c *gin.Context) {
 	var req VerifyEmailCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if err := h.svc.VerifyCode(req.Email, req.Scene, req.Code); err != nil {

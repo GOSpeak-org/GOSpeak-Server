@@ -49,7 +49,7 @@ type CreateDomainRequest struct {
 func (h *DomainHandler) Create(c *gin.Context) {
 	var req CreateDomainRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	userUUID := middleware.CurrentUserUUID(c)
@@ -145,7 +145,7 @@ type UpdateDomainRequest struct {
 func (h *DomainHandler) Update(c *gin.Context) {
 	var req UpdateDomainRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	domainUUID := domainUUIDFromContext(c)
@@ -252,7 +252,7 @@ type KickDomainMemberRequest struct {
 func (h *DomainHandler) Kick(c *gin.Context) {
 	var req KickDomainMemberRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	domainUUID := domainUUIDFromContext(c)
@@ -381,7 +381,7 @@ func (h *DomainHandler) ListRoles(c *gin.Context) {
 func (h *DomainHandler) CreateRole(c *gin.Context) {
 	var req CreateDomainRoleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	domainUUID := domainUUIDFromContext(c)
@@ -404,7 +404,7 @@ func (h *DomainHandler) CreateRole(c *gin.Context) {
 func (h *DomainHandler) UpdateRole(c *gin.Context) {
 	var req UpdateDomainRoleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	domainUUID := domainUUIDFromContext(c)
@@ -427,7 +427,7 @@ func (h *DomainHandler) UpdateRole(c *gin.Context) {
 func (h *DomainHandler) DeleteRole(c *gin.Context) {
 	var req DeleteDomainRoleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	domainUUID := domainUUIDFromContext(c)
@@ -450,7 +450,7 @@ func (h *DomainHandler) DeleteRole(c *gin.Context) {
 func (h *DomainHandler) UpdateMemberRole(c *gin.Context) {
 	var req UpdateMemberRoleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	domainUUID := domainUUIDFromContext(c)

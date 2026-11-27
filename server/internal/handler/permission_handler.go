@@ -47,7 +47,7 @@ func (h *PermissionHandler) GetRolePermissions(c *gin.Context) {
 		Role string `json:"role" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	codes := h.permSvc.GetRolePermissions(req.Role)
@@ -75,7 +75,7 @@ type SyncRolePermissionsRequest struct {
 func (h *PermissionHandler) SyncRolePermissions(c *gin.Context) {
 	var req SyncRolePermissionsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 

@@ -48,7 +48,9 @@ func (h *AnnouncementHandler) List(c *gin.Context) {
 		Page       int  `json:"page"`
 		PageSize   int  `json:"page_size"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 
 	items, total, err := h.svc.List(currentUserUUID(c), req.OnlyUnread, req.Page, req.PageSize)
 	if err != nil {
@@ -91,7 +93,7 @@ func (h *AnnouncementHandler) MarkRead(c *gin.Context) {
 		UUID string `json:"uuid" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if err := h.svc.MarkRead(currentUserUUID(c), req.UUID); err != nil {
@@ -116,7 +118,9 @@ func (h *AnnouncementHandler) AdminList(c *gin.Context) {
 		Page     int `json:"page"`
 		PageSize int `json:"page_size"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
 
 	actor, ok := h.actor(c)
 	if !ok {
@@ -179,7 +183,7 @@ func (b announcementInputBody) toInput() service.AnnouncementInput {
 func (h *AnnouncementHandler) AdminCreate(c *gin.Context) {
 	var req announcementInputBody
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if req.ScopeType == "" {
@@ -214,7 +218,7 @@ func (h *AnnouncementHandler) AdminUpdate(c *gin.Context) {
 		UUID string `json:"uuid" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	actor, ok := h.actor(c)
@@ -245,7 +249,7 @@ func (h *AnnouncementHandler) AdminDelete(c *gin.Context) {
 		UUID string `json:"uuid" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	actor, ok := h.actor(c)
