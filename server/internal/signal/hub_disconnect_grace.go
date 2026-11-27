@@ -12,11 +12,14 @@ import (
 const DefaultDisconnectGracePeriod = 15 * time.Second
 
 // pendingCleanup 是一项被延迟的 SFU 清理任务。
+// 除 timer 回调外的字段均由 h.cleanupMu 保护。
 type pendingCleanup struct {
 	room     string
 	identity string
 	deleted  bool
 	timer    *time.Timer
+	// cancelled 表示该 (room, identity) 已在宽限期内重新加入，清理不得再 dispatch。
+	cancelled bool
 }
 
 func pendingCleanupKey(room, identity string) string {
@@ -36,6 +39,7 @@ func (h *Hub) scheduleDisconnectCleanup(c disconnectCleanup) {
 	h.cleanupMu.Lock()
 	if old := h.pendingCleanups[key]; old != nil {
 		old.timer.Stop()
+		old.cancelled = true
 	}
 	pc.timer = time.AfterFunc(h.disconnectGrace, func() { h.runPendingCleanup(key, pc) })
 	h.pendingCleanups[key] = pc
@@ -43,24 +47,81 @@ func (h *Hub) scheduleDisconnectCleanup(c disconnectCleanup) {
 }
 
 // runPendingCleanup 在宽限期结束后执行清理；若期间已重新加入则跳过。
+//
+// live 检查与 dispatch 决策必须在同一个 cleanupMu 临界区内完成：
+// 重新加入路径（withPendingCleanupCancel）在同一个 cleanupMu 下提交成员关系
+// 并取消清理。旧实现先 delete key 再检查，重连后的 cancel 拿不到 key，
+// 于是「检查时尚未重连、dispatch 时已重连」的窗口会把刚重连成员的媒体清掉。
 func (h *Hub) runPendingCleanup(key string, pc *pendingCleanup) {
 	h.cleanupMu.Lock()
+	defer h.cleanupMu.Unlock()
+
 	cur := h.pendingCleanups[key]
-	if cur != pc {
-		// 已被新断连任务替换或已取消。
-		h.cleanupMu.Unlock()
+	if cur != pc || pc.cancelled {
+		// 已被新断连任务替换或已在宽限期内取消。
 		return
 	}
-	delete(h.pendingCleanups, key)
-	h.cleanupMu.Unlock()
-
 	if h.roomHasLiveIdentity(pc.room, pc.identity) {
+		delete(h.pendingCleanups, key)
 		logger.WithComponent("Signal").Infof(
 			"[Signal] disconnect grace: %s rejoined %s, skip sfu cleanup", pc.identity, pc.room,
 		)
 		return
 	}
+	delete(h.pendingCleanups, key)
+	// dispatch 仍在 cleanupMu 内：之后才提交的重连一定发生在清理之后，
+	// 语义上等价于宽限期先到期，不会出现「重连提交后仍删媒体」。
 	h.dispatchSFUCleanup(disconnectCleanup{room: pc.room, identity: pc.identity, deleted: pc.deleted})
+}
+
+// withPendingCleanupCancel 在 cleanupMu 临界区内执行成员关系提交 fn，
+// 并取消该 (room, identity) 的待执行清理，使「重连提交」与「宽限清理」互斥。
+// fn 内可以获取 h.mu，但不得再获取 cleanupMu（会自锁）。
+// 返回被取消的清理任务，便于调用方在提交失败回滚时恢复。
+func (h *Hub) withPendingCleanupCancel(room, identity string, fn func()) *pendingCleanup {
+	h.cleanupMu.Lock()
+	defer h.cleanupMu.Unlock()
+	fn()
+	return h.cancelledPendingCleanupLocked(room, identity)
+}
+
+// cancelledPendingCleanupLocked 取消待执行清理；调用方须持有 cleanupMu。
+func (h *Hub) cancelledPendingCleanupLocked(room, identity string) *pendingCleanup {
+	if identity == "" {
+		return nil
+	}
+	key := pendingCleanupKey(room, identity)
+	pc := h.pendingCleanups[key]
+	if pc == nil {
+		return nil
+	}
+	pc.timer.Stop()
+	pc.cancelled = true
+	delete(h.pendingCleanups, key)
+	logger.WithComponent("Signal").Infof(
+		"[Signal] disconnect grace: cancel pending sfu cleanup for %s in %s", identity, room,
+	)
+	return pc
+}
+
+// restorePendingCleanup 在重连提交后回滚时恢复被取消的清理，
+// 避免一次失败的 join 让断连者的媒体 participant 永久残留。
+func (h *Hub) restorePendingCleanup(pc *pendingCleanup) {
+	if pc == nil || h.disconnectGrace <= 0 {
+		return
+	}
+	key := pendingCleanupKey(pc.room, pc.identity)
+	h.cleanupMu.Lock()
+	defer h.cleanupMu.Unlock()
+	if existing := h.pendingCleanups[key]; existing != nil {
+		return
+	}
+	pc.cancelled = false
+	pc.timer = time.AfterFunc(h.disconnectGrace, func() { h.runPendingCleanup(key, pc) })
+	h.pendingCleanups[key] = pc
+	logger.WithComponent("Signal").Infof(
+		"[Signal] disconnect grace: restore pending sfu cleanup for %s in %s", pc.identity, pc.room,
+	)
 }
 
 // cancelPendingCleanup 在成员重新加入房间时调用，取消该 (room, identity) 的延迟清理。
@@ -68,15 +129,8 @@ func (h *Hub) cancelPendingCleanup(room, identity string) {
 	if identity == "" {
 		return
 	}
-	key := pendingCleanupKey(room, identity)
 	h.cleanupMu.Lock()
-	if pc := h.pendingCleanups[key]; pc != nil {
-		pc.timer.Stop()
-		delete(h.pendingCleanups, key)
-		logger.WithComponent("Signal").Infof(
-			"[Signal] disconnect grace: cancel pending sfu cleanup for %s in %s", identity, room,
-		)
-	}
+	h.cancelledPendingCleanupLocked(room, identity)
 	h.cleanupMu.Unlock()
 }
 

@@ -69,22 +69,35 @@ func (h *Hub) OnRoomCreate(c ws.ClientMessenger, data string) {
 	}
 	h.setClientDomain(c, req.DomainUUID)
 
-	h.mu.Lock()
-	if _, exists := h.rooms[roomKey(req.DomainUUID, req.Room)]; exists {
-		h.mu.Unlock()
+	key := roomKey(req.DomainUUID, req.Room)
+	// 快速存在性检查（读锁）后把 bcrypt 放到锁外：DefaultCost 约 60–100ms，
+	// 持 h.mu 全局写锁会阻塞整机信令。与 OnRoomJoinSFU 的「锁外先算好哈希，
+	// 只把结果带进锁内」保持一致；锁内再复查一次存在性，避免并发建房竞态。
+	h.mu.RLock()
+	_, exists := h.rooms[key]
+	h.mu.RUnlock()
+	if exists {
 		c.Send(map[string]interface{}{"event": EventRoomCreated, "data": map[string]interface{}{
 			"error": "room already exists",
 		}})
 		return
 	}
 
-	hashedPassword, hashErr := pkg.HashPassword(req.Password)
+	hashedPassword, hashErr := h.hashRoomPassword(req.Password)
 	if hashErr != nil {
-		h.mu.Unlock()
 		c.Send(map[string]interface{}{"event": EventRoomCreated, "data": map[string]interface{}{"error": "invalid password"}})
 		return
 	}
-	h.rooms[roomKey(req.DomainUUID, req.Room)] = &Room{
+
+	h.mu.Lock()
+	if _, exists := h.rooms[key]; exists {
+		h.mu.Unlock()
+		c.Send(map[string]interface{}{"event": EventRoomCreated, "data": map[string]interface{}{
+			"error": "room already exists",
+		}})
+		return
+	}
+	h.rooms[key] = &Room{
 		Name:       req.Room,
 		Password:   hashedPassword,
 		Members:    make(map[string]*MemberInfo),
@@ -94,7 +107,7 @@ func (h *Hub) OnRoomCreate(c ws.ClientMessenger, data string) {
 		CreatedAt:  time.Now(),
 		CreatedBy:  clientIdentity(c),
 	}
-	roomInfo := h.roomInfoLocked(roomKey(req.DomainUUID, req.Room))
+	roomInfo := h.roomInfoLocked(key)
 	h.mu.Unlock()
 
 	// 临时房间元数据同步到共享 KV，远端实例可校验密码/类型/人数上限。
@@ -291,35 +304,37 @@ func (h *Hub) OnRoomJoin(c ws.ClientMessenger, data string) (string, error) {
 		}
 	}
 
-	h.mu.Lock()
-	slots := h.connSlots[c.ID()]
-	if slots == nil {
-		slots = &connRoomSlots{}
-		h.connSlots[c.ID()] = slots
-	}
-	if roomType == model.RoomTypeText {
-		// Switching text rooms: leave old slot
-		if slots.TextRoom != "" && slots.TextRoom != key {
-			h.fanout.Leave(slots.TextRoom, c.ID())
-		}
-		slots.TextRoom = key
-		h.fanout.Join(key, c.ID())
-	} else {
-		// Voice slot does not switch until room:join:sfu succeeds.
-		// Fanout join is safe here: receiving room events in the new room
-		// before SFU confirm is harmless and avoids stranding the socket if
-		// the join is rejected.
-		// 首次加入/同房重试提前 join fanout；切换场景保持旧房 fanout，
-		// 避免 phase2 失败时 socket 被孤立在新房且旧槽位未回滚。
-		if slots.VoiceRoom == "" || slots.VoiceRoom == key {
-			h.fanout.Join(key, c.ID())
-		}
-	}
-	h.mu.Unlock()
-
 	// 断连宽限期内同一 identity 重新走 room:join（语音房重连只补信令面注册、媒体仍在）
 	// 也视为已重新加入：取消待执行的 SFU 清理，避免媒体 participant 被移除后用户掉线。
-	h.cancelPendingCleanup(key, identity)
+	// 取消与成员关系提交必须在同一个 cleanupMu 临界区内完成：宽限清理同样在
+	// cleanupMu 下做 live 检查并 dispatch，互斥后才不会出现「重连已提交、清理仍执行」。
+	h.withPendingCleanupCancel(key, identity, func() {
+		h.mu.Lock()
+		slots := h.connSlots[c.ID()]
+		if slots == nil {
+			slots = &connRoomSlots{}
+			h.connSlots[c.ID()] = slots
+		}
+		if roomType == model.RoomTypeText {
+			// Switching text rooms: leave old slot
+			if slots.TextRoom != "" && slots.TextRoom != key {
+				h.fanout.Leave(slots.TextRoom, c.ID())
+			}
+			slots.TextRoom = key
+			h.fanout.Join(key, c.ID())
+		} else {
+			// Voice slot does not switch until room:join:sfu succeeds.
+			// Fanout join is safe here: receiving room events in the new room
+			// before SFU confirm is harmless and avoids stranding the socket if
+			// the join is rejected.
+			// 首次加入/同房重试提前 join fanout；切换场景保持旧房 fanout，
+			// 避免 phase2 失败时 socket 被孤立在新房且旧槽位未回滚。
+			if slots.VoiceRoom == "" || slots.VoiceRoom == key {
+				h.fanout.Join(key, c.ID())
+			}
+		}
+		h.mu.Unlock()
+	})
 
 	if roomType == model.RoomTypeText {
 		h.setClientDomain(c, req.DomainUUID)
@@ -401,7 +416,7 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 	// 密码在锁外先算好，避免持 h.mu 期间执行 bcrypt。
 	var tempRoomPassword string
 	if creatingRoom {
-		hashedPassword, hashErr := pkg.HashPassword(req.Password)
+		hashedPassword, hashErr := h.hashRoomPassword(req.Password)
 		if hashErr != nil {
 			if h.fanout != nil {
 				h.fanout.Leave(roomKey(req.DomainUUID, req.Room), c.ID())
@@ -546,42 +561,54 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 	// 提交后的广播看到成员，避免“KV 有成员但本地未提交”的幽灵窗口。
 	// 旧房间清理推迟到 KV 成功之后，KV 失败时新房间回滚、旧房间保持原状。
 	var previousVoiceRoom string
-	h.mu.Lock()
-	slots := h.connSlots[c.ID()]
-	if slots != nil {
-		previousVoiceRoom = slots.VoiceRoom
-	} else {
-		slots = &connRoomSlots{}
-		h.connSlots[c.ID()] = slots
-	}
-	slots.VoiceRoom = newKey
-	if h.fanout != nil {
-		h.fanout.Join(newKey, c.ID())
-	}
-
-	room, exists := h.rooms[newKey]
-	if !exists {
-		room = &Room{
-			Name:       req.Room,
-			Password:   tempRoomPassword,
-			Members:    make(map[string]*MemberInfo),
-			ByIdentity: make(map[string]*MemberInfo),
-			MicMuted:   make(map[string]bool),
-			Speaking:   make(map[string]bool),
-			CreatedAt:  time.Now(),
-			CreatedBy:  identity,
+	// 取消断连宽限清理与成员关系提交放在同一个 cleanupMu 临界区内：
+	// 宽限清理同样在 cleanupMu 下做 live 检查并 dispatch，互斥后才不会出现
+	// 「重连已提交、清理仍执行」误删刚重连成员的竞态。后续注册失败/回滚时
+	// 用 restorePendingCleanup 恢复，避免媒体 participant 残留。
+	var cancelledCleanup *pendingCleanup
+	var room *Room
+	var memberList []MemberInfo
+	cancelledCleanup = h.withPendingCleanupCancel(newKey, identity, func() {
+		h.mu.Lock()
+		slots := h.connSlots[c.ID()]
+		if slots != nil {
+			previousVoiceRoom = slots.VoiceRoom
+		} else {
+			slots = &connRoomSlots{}
+			h.connSlots[c.ID()] = slots
 		}
-		h.rooms[newKey] = room
-	}
-	roomSetMember(room, c.ID(), identity, member)
-	memberList := h.memberSnapshotLocked(newKey)
-	h.mu.Unlock()
+		slots.VoiceRoom = newKey
+		if h.fanout != nil {
+			h.fanout.Join(newKey, c.ID())
+		}
+
+		existingRoom, exists := h.rooms[newKey]
+		if !exists {
+			existingRoom = &Room{
+				Name:       req.Room,
+				Password:   tempRoomPassword,
+				Members:    make(map[string]*MemberInfo),
+				ByIdentity: make(map[string]*MemberInfo),
+				MicMuted:   make(map[string]bool),
+				Speaking:   make(map[string]bool),
+				CreatedAt:  time.Now(),
+				CreatedBy:  identity,
+			}
+			h.rooms[newKey] = existingRoom
+		}
+		roomSetMember(existingRoom, c.ID(), identity, member)
+		room = existingRoom
+		memberList = h.memberSnapshotLocked(newKey)
+		h.mu.Unlock()
+	})
 
 	if regErr := h.registerRoomMembers(newKey, regLocal, int(limit), identity); regErr != nil {
 		h.fanout.Leave(newKey, c.ID())
 		h.mu.Lock()
 		h.rollbackLocalJoinLocked(newKey, c.ID(), identity, req.Stream, previousVoiceRoom)
 		h.mu.Unlock()
+		// 提交已回滚：恢复被取消的宽限清理，避免断连者媒体残留。
+		h.restorePendingCleanup(cancelledCleanup)
 		switch {
 		case errors.Is(regErr, errDuplicateRemoteIdentity):
 			return marshalAck(map[string]interface{}{
@@ -602,6 +629,8 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 	if h.duplicateIdentityLocked(newKey, identity, c.ID()) {
 		h.rollbackLocalJoinLocked(newKey, c.ID(), identity, req.Stream, previousVoiceRoom)
 		h.mu.Unlock()
+		// 提交已回滚：恢复被取消的宽限清理，避免断连者媒体残留。
+		h.restorePendingCleanup(cancelledCleanup)
 		// 回滚已写入 KV 的本实例记录，避免残留成员。
 		h.syncRoomToStore(newKey)
 		h.fanout.Leave(newKey, c.ID())
@@ -632,8 +661,6 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 
 	for _, old := range oldCleanups {
 		h.syncRoomToStore(old.key)
-		if old.stream != "" {
-		}
 		oldDomain, oldRoomName := splitRoomKey(old.key)
 		h.publishRoom(old.key, EventMemberLeft, protocol.MemberLeftPayload{
 			Room:       oldRoomName,
@@ -655,8 +682,6 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 
 	h.ensureRoomOwnership(newKey, req, room)
 	memberList = h.enrichMembers(memberList)
-	if req.Stream != "" {
-	}
 	h.setClientDomain(c, req.DomainUUID)
 
 	logger.WithComponent("Signal").Infof("[Signal] sfu confirmed: %s in %s", c.ID(), req.Room)
@@ -676,9 +701,8 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 		})
 	}
 
-	// 断连宽限期内重新加入同一房间：取消待执行的 SFU 清理，媒体 participant 得以保留。
-	h.cancelPendingCleanup(newKey, identity)
-
+	// 断连宽限清理已在成员关系提交的 cleanupMu 临界区内取消（见上），
+	// 媒体 participant 得以保留。
 	h.publishRoom(roomKey(req.DomainUUID, req.Room), EventMemberJoined, map[string]interface{}{
 		"room":        req.Room,
 		"domain_uuid": req.DomainUUID,

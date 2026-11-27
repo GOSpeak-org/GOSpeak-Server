@@ -70,6 +70,81 @@ func (b *NATSBus) enqueuePending(subject string, env Envelope) {
 	}
 }
 
+// schedulePendingReplay 在独立 goroutine 中重放断线期间缓存的事件。
+// ReconnectHandler 同步重放会阻塞 NATS 重连回调（最坏数分钟），
+// 这里只做一次 CAS 后立刻返回；同一时刻只有一轮重放。
+func (b *NATSBus) schedulePendingReplay() {
+	if b.closed.Load() {
+		return
+	}
+	if !b.replayInFlight.CompareAndSwap(false, true) {
+		// 已有重放在进行：本次重连不再叠加，交给进行中的一轮。
+		return
+	}
+	go func() {
+		defer b.replayInFlight.Store(false)
+		b.flushPending()
+	}()
+}
+
+// replayBudgetOrDefault 返回单轮重放总时限；零值取默认常量。
+func (b *NATSBus) replayBudgetOrDefault() time.Duration {
+	if b.replayBudget > 0 {
+		return b.replayBudget
+	}
+	return pendingReplayBudget
+}
+
+// replayPauseOrDefault 返回单轮重放的限流间隔；零值取默认常量。
+func (b *NATSBus) replayPauseOrDefault() time.Duration {
+	if b.replayPause > 0 {
+		return b.replayPause
+	}
+	return pendingReplayPause
+}
+
+// publishPending 把一条缓存事件写回 NATS；未注入 publishFn 时走连接。
+func (b *NATSBus) publishPending(subject string, data []byte) error {
+	if b.publishFn != nil {
+		return b.publishFn(subject, data)
+	}
+	if b.nc == nil {
+		return fmt.Errorf("nats publish %s: no connection", subject)
+	}
+	return b.nc.Publish(subject, data)
+}
+
+// replayPending 单轮重放：每条只尝试一次（失败即丢弃并计数，不再入队，
+// 避免连接反复抖动导致无限积压），并在总时限与限流间隔内裁剪。
+// 返回成功条数与丢弃条数，便于测试断言。
+func (b *NATSBus) replayPending(pending []pendingEnvelope, budget, pause time.Duration) (replayed, dropped int) {
+	deadline := time.Now().Add(budget)
+	for i, p := range pending {
+		if time.Now().After(deadline) {
+			// 超出总时限：剩余事件直接丢弃，保证重放不会无限拖长。
+			remaining := len(pending) - i
+			b.droppedPublish.Add(uint64(remaining))
+			log.Printf("[EventBus] pending replay budget %s exhausted, dropped %d events", budget, remaining)
+			return replayed, dropped + remaining
+		}
+		data, err := json.Marshal(p.env)
+		if err != nil {
+			continue
+		}
+		if err := b.publishPending(p.subject, data); err != nil {
+			b.droppedPublish.Add(1)
+			dropped++
+			log.Printf("[EventBus] pending publish replay failed: %s %s: %v", p.env.Scope, p.env.Event, err)
+		} else {
+			replayed++
+		}
+		if pause > 0 && i < len(pending)-1 {
+			time.Sleep(pause)
+		}
+	}
+	return replayed, dropped
+}
+
 // flushPending 在重连后重放断线期间缓存的事件。重放失败不再入队，
 // 避免连接反复抖动导致无限积压；最终一致性由共享 KV 兜底。
 func (b *NATSBus) flushPending() {
@@ -77,25 +152,8 @@ func (b *NATSBus) flushPending() {
 	pending := b.pending
 	b.pending = nil
 	b.pendingMu.Unlock()
-	for _, p := range pending {
-		data, err := json.Marshal(p.env)
-		if err != nil {
-			continue
-		}
-		var publishErr error
-		for attempt := 0; attempt < 3; attempt++ {
-			if err := b.nc.Publish(p.subject, data); err == nil {
-				publishErr = nil
-				break
-			} else {
-				publishErr = err
-				time.Sleep(200 * time.Millisecond)
-			}
-		}
-		if publishErr != nil {
-			b.droppedPublish.Add(1)
-			log.Printf("[EventBus] pending publish replay failed: %s %s: %v", p.env.Scope, p.env.Event, publishErr)
-		}
+	if len(pending) > 0 {
+		b.replayPending(pending, b.replayBudgetOrDefault(), b.replayPauseOrDefault())
 	}
 	if b.wal != nil {
 		if err := b.wal.Truncate(); err != nil {

@@ -15,6 +15,15 @@ const maxPendingPublish = 1024
 
 const maxDeliverQueue = 4096
 
+const (
+	// pendingReplayBudget 是单轮断线重放的总时限。重放跑在独立 goroutine 里，
+	// 即使 NATS 仍在抖动（每条失败）也不会阻塞 ReconnectHandler 数分钟。
+	pendingReplayBudget = 5 * time.Second
+	// pendingReplayPause 是单轮重放中两条事件之间的限流间隔，避免重连瞬间
+	// 把积压事件一次性打回刚恢复的连接。
+	pendingReplayPause = 5 * time.Millisecond
+)
+
 // NATSBusConfig 构造 NATSBus 的参数。
 type NATSBusConfig struct {
 	InstanceID    string
@@ -57,6 +66,14 @@ type NATSBus struct {
 	deliverMu sync.Mutex // 保护 deliverCh 入队与 Close 关闭
 	pendingMu sync.Mutex
 	pending   []pendingEnvelope
+
+	// replayInFlight 保证同一时刻只有一轮断线重放，重复重连不叠加 goroutine。
+	replayInFlight atomic.Bool
+	// publishFn 是重放使用的底层发布实现（测试可注入）；nil 时走 nc.Publish。
+	publishFn func(subject string, data []byte) error
+	// replayBudget / replayPause 是单轮重放的总时限与限流间隔，零值取默认常量。
+	replayBudget time.Duration
+	replayPause  time.Duration
 }
 
 // queuedEnvelope 是 onMessage 解包后等待 worker 投递的事件。
@@ -126,7 +143,9 @@ func NewNATSBus(cfg NATSBusConfig) (*NATSBus, error) {
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
 			log.Printf("[EventBus] nats reconnected: %s", nc.ConnectedUrl())
-			b.flushPending()
+			// 重放必须异步：ReconnectHandler 跑在 NATS 客户端回调里，同步重放
+			// （每条失败 sleep 200ms×3、pending 上限 1024）最坏会阻塞重连回调数分钟。
+			b.schedulePendingReplay()
 		}),
 		nats.ClosedHandler(func(_ *nats.Conn) {
 			log.Printf("[EventBus] nats connection closed")

@@ -252,6 +252,28 @@ func (c *Client) sendRaw(data []byte) bool {
 	}
 }
 
+// trySendRaw 非阻塞写入发送队列：队列已满（慢客户端）或连接已关闭时立即丢弃并计数。
+// 广播路径专用——sendRaw 在队列满时会等待 500ms 发送超时，广播侧若同步等待，
+// 单个慢客户端就会把延迟放大给整条广播（见 fanout.sendAll）。
+func (c *Client) trySendRaw(data []byte) bool {
+	// 先做一次非阻塞检查：Close 后 writeCh 可能仍为空，select 会随机选中写入分支。
+	select {
+	case <-c.closed:
+		return false
+	default:
+	}
+	select {
+	case c.writeCh <- data:
+		return true
+	case <-c.closed:
+		return false
+	default:
+		dropped := atomic.AddUint64(&c.dropped, 1)
+		logger.WithComponent("WS").Infof("[ws] drop broadcast to slow client %s (total=%d)", c.id, dropped)
+		return false
+	}
+}
+
 // SendACK 实现 ClientMessenger.SendACK。
 func (c *Client) SendACK(id, event string, data interface{}) {
 	c.Send(ACK{ID: id, Event: event, Data: data})

@@ -6,9 +6,6 @@ import (
 	"sync"
 )
 
-// broadcastWorkers 限制单次广播的并发发送 goroutine 数，避免大房间每消息 N goroutine。
-const broadcastWorkers = 8
-
 // Fanout 实现 Broadcaster 接口。
 // 房间名使用复合键（由 signal.roomKey 生成）以支持 Domain 命名空间隔离。
 // 线程安全，读写分离（广播时只加 RLock）。
@@ -127,44 +124,25 @@ func (f *Fanout) BroadcastToNamespace(event string, data interface{}) {
 	f.sendAll(all, payload)
 }
 
-// sendAll 将 payload 序列化一次，再并发发送给所有目标客户端。
+// sendAll 将 payload 序列化一次，再非阻塞投递到所有目标客户端的发送队列。
+//
+// 广播路径必须非阻塞：sendRaw 在队列满时会等待 500ms 发送超时，旧实现用
+// 无缓冲 jobs + 同步 wg.Wait 串行化这些等待（8 个 worker 把单客户端 500ms
+// 放大成 ceil(N/8)×500ms），大房间广播会因此长时间占用 bus 投递 worker，
+// 压满 deliverCh 后开始丢弃跨实例事件。这里改为「满即丢弃并计数」：
+// 慢客户端的积压由 writeCh 容量与 DroppedCount 指标暴露，不拖累其他成员。
 func (f *Fanout) sendAll(targets []*Client, payload interface{}) {
+	if len(targets) == 0 {
+		return
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		logger.WithComponent("WS").Infof("[ws] broadcast marshal error: %v", err)
 		return
 	}
-	if len(targets) == 0 {
-		return
-	}
-	if len(targets) <= broadcastWorkers {
-		var wg sync.WaitGroup
-		for _, c := range targets {
-			wg.Add(1)
-			go func(c *Client) {
-				defer wg.Done()
-				c.sendRaw(data)
-			}(c)
-		}
-		wg.Wait()
-		return
-	}
-	jobs := make(chan *Client)
-	var wg sync.WaitGroup
-	for i := 0; i < broadcastWorkers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for c := range jobs {
-				c.sendRaw(data)
-			}
-		}()
-	}
 	for _, c := range targets {
-		jobs <- c
+		c.trySendRaw(data)
 	}
-	close(jobs)
-	wg.Wait()
 }
 
 // ForEach 实现 Broadcaster.ForEach。
