@@ -115,6 +115,21 @@ func (h *OAuthHandler) setFlowState(c *gin.Context, s oauthFlowState) error {
 	return nil
 }
 
+// clearFlowState 作废一次性 state cookie。
+// 所有终止分支（成功、provider 错误、state 非法、缺 code）都必须调用：
+// 遗留的 state 会被重放，也可能让下一次登录误用旧的 PKCE verifier。
+func (h *OAuthHandler) clearFlowState(c *gin.Context) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     oauthStateCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   h.cookie.secure(c.Request),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 // Bind 发起「关联已有账号」流程：要求已登录，回调走 LinkAccount 而非建号/登录。
 func (h *OAuthHandler) Bind(c *gin.Context) {
 	provider := c.Param("provider")
@@ -147,8 +162,19 @@ func (h *OAuthHandler) Bind(c *gin.Context) {
 
 func (h *OAuthHandler) Callback(c *gin.Context) {
 	provider := c.Param("provider")
+
+	// 授权方错误回传（用户拒绝、授权服务器报错）必须最先处理：
+	// access_denied 等分支不会带 code，先判 code 会误报 "code is required"，
+	// 而且用户拿不到真正的失败原因。
+	if rawErr := strings.TrimSpace(c.Query("error")); rawErr != "" {
+		h.clearFlowState(c)
+		redirectOAuthError(c, oauthCallbackErrorMessage(rawErr))
+		return
+	}
+
 	code := c.Query("code")
 	if code == "" {
+		h.clearFlowState(c)
 		redirectOAuthError(c, "code is required")
 		return
 	}
@@ -156,34 +182,18 @@ func (h *OAuthHandler) Callback(c *gin.Context) {
 	state := c.Query("state")
 	cookie, err := c.Request.Cookie(oauthStateCookie)
 	if err != nil || cookie.Value == "" || state == "" {
+		h.clearFlowState(c)
 		redirectOAuthError(c, "invalid oauth state")
 		return
 	}
 	flow, err := decodeOAuthFlow(cookie.Value)
 	if err != nil || flow.State != state {
+		h.clearFlowState(c)
 		redirectOAuthError(c, "invalid oauth state")
 		return
 	}
-	// 一次性 state
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     oauthStateCookie,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   h.cookie.secure(c.Request),
-		SameSite: http.SameSiteLaxMode,
-	})
-
-	// 授权方错误回传（用户拒绝等）
-	if errDesc := c.Query("error"); errDesc != "" {
-		msg := errDesc
-		if d := c.Query("error_description"); d != "" {
-			msg = d
-		}
-		redirectOAuthError(c, msg)
-		return
-	}
+	// 一次性 state：校验通过后立即作废，后面任何分支都不再复用。
+	h.clearFlowState(c)
 
 	action := "login"
 	if flow.Action == "bind" {
@@ -266,6 +276,38 @@ func cleanRedirectMessage(msg string) string {
 		runes = runes[:maxOAuthRedirectMessage]
 	}
 	return string(runes)
+}
+
+// maxOAuthErrorCodeLen 限制回显的 provider 错误码长度。
+const maxOAuthErrorCodeLen = 64
+
+// oauthCallbackErrorMessage 把 provider 回传的 error 归一为可安全回显的短码。
+//
+// error 来自 URL，任何人都能构造；原样回显相当于在登录页注入任意文案
+// （例如伪装成「客服电话」的钓鱼提示），因此只保留错误码字符集，
+// 并且不回显自由格式的 error_description。
+func oauthCallbackErrorMessage(raw string) string {
+	code := sanitizeOAuthErrorCode(raw)
+	if code == "" {
+		return "oauth authorization failed"
+	}
+	return code
+}
+
+func sanitizeOAuthErrorCode(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			continue
+		}
+		if b.Len() >= maxOAuthErrorCodeLen {
+			break
+		}
+	}
+	return b.String()
 }
 
 func redirectOAuthError(c *gin.Context, msg string) {
@@ -357,7 +399,7 @@ func (h *OAuthHandler) ListProviders(c *gin.Context) {
 func (h *OAuthHandler) CreateProvider(c *gin.Context) {
 	var req service.CreateOAuthProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if req.Name == "" {
@@ -375,7 +417,7 @@ func (h *OAuthHandler) CreateProvider(c *gin.Context) {
 func (h *OAuthHandler) UpdateProvider(c *gin.Context) {
 	var req service.UpdateOAuthProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	provider, err := h.oauthService.UpdateProviderFromDTO(&req)

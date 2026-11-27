@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
+	"GOSpeak/internal/logger"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/logger"
 
 	"gorm.io/gorm"
 )
@@ -185,15 +185,35 @@ func (s *InviteService) Consume(raw, userUUID string, recordSuccess bool) (*mode
 	return domain, nil
 }
 
-// Disable 禁用邀请码。
-func (s *InviteService) Disable(inviteID uint, operatorUUID string) error {
-	if _, err := s.inviteRepo.GetByID(inviteID); err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return pkg.NewAppError(pkg.NOT_FOUND, "invite code not found")
-		}
-		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+// ownedInvite 按 invite_id + domain_uuid 联合校验邀请码归属。
+//
+// 只按 invite_id 取行会让 A 域管理员停用/读取 B 域的邀请码，因此归属不一致时
+// 与非存在同样返回 NOT_FOUND（不泄露「该 invite_id 在别的域存在」这一信息）。
+func (s *InviteService) ownedInvite(domainUUID string, inviteID uint) (*model.DomainInvite, error) {
+	domainUUID = strings.TrimSpace(domainUUID)
+	if domainUUID == "" {
+		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "domain_uuid is required")
 	}
-	if err := s.inviteRepo.Disable(inviteID, operatorUUID); err != nil {
+	invite, err := s.inviteRepo.GetByID(inviteID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, pkg.NewAppError(pkg.NOT_FOUND, "invite code not found")
+		}
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+	}
+	if invite.DomainUUID != domainUUID {
+		return nil, pkg.NewAppError(pkg.NOT_FOUND, "invite code not found")
+	}
+	return invite, nil
+}
+
+// Disable 禁用域内邀请码。跨域邀请码一律按不存在处理。
+func (s *InviteService) Disable(domainUUID string, inviteID uint, operatorUUID string) error {
+	invite, err := s.ownedInvite(domainUUID, inviteID)
+	if err != nil {
+		return err
+	}
+	if err := s.inviteRepo.Disable(invite.ID, operatorUUID); err != nil {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	return nil
@@ -208,15 +228,20 @@ func (s *InviteService) List(domainUUID string) ([]model.DomainInvite, error) {
 	return list, nil
 }
 
-// ListRedemptions 分页查询某邀请码的使用记录。
-func (s *InviteService) ListRedemptions(inviteID uint, page, pageSize int) ([]model.DomainInviteRedemption, int64, error) {
+// ListRedemptions 分页查询域内某邀请码的使用记录。
+// 先用 domain_uuid 校验归属，跨域邀请码返回 NOT_FOUND，避免跨域读取使用记录。
+func (s *InviteService) ListRedemptions(domainUUID string, inviteID uint, page, pageSize int) ([]model.DomainInviteRedemption, int64, error) {
+	invite, err := s.ownedInvite(domainUUID, inviteID)
+	if err != nil {
+		return nil, 0, err
+	}
 	if page < 1 {
 		page = 1
 	}
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}
-	list, total, err := s.inviteRepo.ListRedemptions(inviteID, page, pageSize)
+	list, total, err := s.inviteRepo.ListRedemptions(invite.ID, page, pageSize)
 	if err != nil {
 		return nil, 0, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}

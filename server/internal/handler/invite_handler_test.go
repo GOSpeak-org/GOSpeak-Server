@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -140,6 +141,69 @@ func TestInviteHandler_Preview_ReturnsDomainWithoutCode(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), invite.Code) {
 		t.Fatal("preview must not echo the invite code")
+	}
+}
+
+// 回归（越权）：停用接口只按 body 的 domain_uuid 判权限，因此必须按 invite_id +
+// domain_uuid 联合校验归属，否则 A 域管理员可用 B 域的 invite_id 停掉别人的码。
+func TestInviteHandler_Disable_RejectsCrossDomain(t *testing.T) {
+	env := newInviteHandlerEnv(t)
+	domainA := env.seedDomain(t)
+	domainB := env.seedDomain(t)
+	inviteB, err := env.svc.Create(domainB.UUID, "b", nil, 0, "owner-b")
+	if err != nil {
+		t.Fatalf("create invite in B: %v", err)
+	}
+
+	body := `{"domain_uuid":"` + domainA.UUID + `","invite_id":` + strconv.FormatUint(uint64(inviteB.ID), 10) + `}`
+	rec := env.post(t, "/api/v1/domain/invites/disable", body)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+	// 跨域停用不得产生副作用：B 域的码仍然可校验通过。
+	if _, err := env.svc.Validate(inviteB.Code); err != nil {
+		t.Fatalf("invite in B must stay usable: %v", err)
+	}
+}
+
+// 回归（越权）：使用记录查询同样按 invite_id + domain_uuid 校验归属。
+func TestInviteHandler_Redemptions_RejectsCrossDomain(t *testing.T) {
+	env := newInviteHandlerEnv(t)
+	domainA := env.seedDomain(t)
+	domainB := env.seedDomain(t)
+	inviteB, err := env.svc.Create(domainB.UUID, "b", nil, 0, "owner-b")
+	if err != nil {
+		t.Fatalf("create invite in B: %v", err)
+	}
+	if _, err := env.svc.Consume(inviteB.Code, "user-x", true); err != nil {
+		t.Fatalf("consume invite in B: %v", err)
+	}
+	id := strconv.FormatUint(uint64(inviteB.ID), 10)
+
+	crossBody := `{"domain_uuid":"` + domainA.UUID + `","invite_id":` + id + `}`
+	rec := env.post(t, "/api/v1/domain/invites/redemptions", crossBody)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-domain status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "user-x") {
+		t.Fatal("cross-domain response must not leak redemption rows")
+	}
+
+	ownerBody := `{"domain_uuid":"` + domainB.UUID + `","invite_id":` + id + `}`
+	rec = env.post(t, "/api/v1/domain/invites/redemptions", ownerBody)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner-domain status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			Total int64 `json:"total"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Data.Total != 1 {
+		t.Fatalf("total = %d, want 1", resp.Data.Total)
 	}
 }
 

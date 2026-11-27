@@ -47,7 +47,9 @@ func IsPlatformAdmin(c *gin.Context) bool {
 	return claims != nil && claims.Role == model.RoleAdmin
 }
 
-func requestDomainUUID(c *gin.Context, required bool) (string, error) {
+// requestDomainUUID 只负责「从路径/查询/请求体里找出 domain_uuid」。
+// required 语义由调用方 requireDomainMember 判断，这里不再接收该参数。
+func requestDomainUUID(c *gin.Context) (string, error) {
 	domainUUID := c.Param("domain_uuid")
 	if domainUUID == "" {
 		domainUUID = c.Query("domain_uuid")
@@ -83,7 +85,7 @@ func snapshotRequestBody(c *gin.Context) ([]byte, error) {
 func requireDomainMember(required, allowPlatformAdmin bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Room list treats an absent domain as platform scope.
-		domainUUID, err := requestDomainUUID(c, required)
+		domainUUID, err := requestDomainUUID(c)
 		if err != nil {
 			pkg.Fail(c, pkg.INVALID_PARAMS, "request body too large")
 			c.Abort()

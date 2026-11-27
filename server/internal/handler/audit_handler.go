@@ -19,6 +19,25 @@ func NewAuditHandler(auditSvc *audit.Service) *AuditHandler {
 	return &AuditHandler{auditSvc: auditSvc}
 }
 
+// auditMaxPage 是允许请求的最大页码。
+// offset = (page-1)*page_size，page 无上限时超大值会把 int 乘溢出成负 OFFSET，
+// 让请求报错或错误地返回第一页；这里同时限制页码并用 int64 计算。
+const auditMaxPage = 10000
+
+// auditPageBounds 把分页参数收敛到合法区间，并用 int64 计算 offset。
+func auditPageBounds(page, pageSize int) (int, int, int64) {
+	if page <= 0 {
+		page = 1
+	}
+	if page > auditMaxPage {
+		page = auditMaxPage
+	}
+	if pageSize <= 0 || pageSize > audit.AuditMaxLimit {
+		pageSize = audit.AuditDefaultLimit
+	}
+	return page, pageSize, int64(page-1) * int64(pageSize)
+}
+
 // List 分页查询审计日志。
 // @Summary      查询审计日志
 // @Description  管理员按动作/操作者/目标/时间范围过滤查询审计记录，仅可读
@@ -41,7 +60,7 @@ func (h *AuditHandler) List(c *gin.Context) {
 		PageSize   int    `json:"page_size"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if req.Action != "" && !audit.IsValidAction(req.Action) {
@@ -53,14 +72,7 @@ func (h *AuditHandler) List(c *gin.Context) {
 		return
 	}
 
-	page := req.Page
-	if page <= 0 {
-		page = 1
-	}
-	pageSize := req.PageSize
-	if pageSize <= 0 || pageSize > audit.AuditMaxLimit {
-		pageSize = audit.AuditDefaultLimit
-	}
+	page, pageSize, offset := auditPageBounds(req.Page, req.PageSize)
 
 	q := audit.Query{
 		Action:     req.Action,
@@ -68,7 +80,8 @@ func (h *AuditHandler) List(c *gin.Context) {
 		TargetType: req.TargetType,
 		TargetID:   req.TargetID,
 		Limit:      pageSize,
-		Offset:     (page - 1) * pageSize,
+		// page 已被 auditMaxPage 限幅，int64 结果必然落在 int 安全范围。
+		Offset: int(offset),
 	}
 	if req.Start != "" {
 		t, err := time.Parse(time.RFC3339, req.Start)

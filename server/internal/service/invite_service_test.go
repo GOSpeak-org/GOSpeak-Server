@@ -168,7 +168,7 @@ func TestInviteService_Validate_RejectsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if err := svc.Disable(invite.ID, "user-1"); err != nil {
+	if err := svc.Disable(d.UUID, invite.ID, "user-1"); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 	if _, err := svc.Validate(invite.Code); err == nil {
@@ -290,7 +290,7 @@ func TestInviteService_ListAndRedemptions(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("list length = %d, want 2", len(list))
 	}
-	items, total, err := svc.ListRedemptions(list[0].ID, 1, 10)
+	items, total, err := svc.ListRedemptions(d.UUID, list[0].ID, 1, 10)
 	if err != nil {
 		t.Fatalf("list redemptions: %v", err)
 	}
@@ -301,7 +301,58 @@ func TestInviteService_ListAndRedemptions(t *testing.T) {
 
 func TestInviteService_Disable_UnknownID(t *testing.T) {
 	svc, _ := setupInviteService(t)
-	if err := svc.Disable(999, "u1"); !pkg.IsCode(err, pkg.NOT_FOUND) {
+	if err := svc.Disable("00000000-0000-0000-0000-0000000000ff", 999, "u1"); !pkg.IsCode(err, pkg.NOT_FOUND) {
 		t.Fatalf("err = %v, want NOT_FOUND", err)
+	}
+}
+
+// 回归：A 域管理员不能借 invite_id 停用 B 域的邀请码。
+func TestInviteService_Disable_RejectsCrossDomain(t *testing.T) {
+	svc, db := setupInviteService(t)
+	domainA := seedInviteDomain(t, db)
+	domainB := seedInviteDomain(t, db)
+	inviteB, err := svc.Create(domainB.UUID, "b", nil, 0, "owner-b")
+	if err != nil {
+		t.Fatalf("create invite in B: %v", err)
+	}
+
+	if err := svc.Disable(domainA.UUID, inviteB.ID, "admin-a"); !pkg.IsCode(err, pkg.NOT_FOUND) {
+		t.Fatalf("cross-domain disable err = %v, want NOT_FOUND", err)
+	}
+	// 码必须仍然可用：跨域调用不得产生任何副作用。
+	got, err := svc.inviteRepo.GetByID(inviteB.ID)
+	if err != nil {
+		t.Fatalf("reload invite: %v", err)
+	}
+	if got.IsDisabled() {
+		t.Fatal("cross-domain disable must not disable the invite")
+	}
+	if _, err := svc.Validate(inviteB.Code); err != nil {
+		t.Fatalf("invite in B must stay valid: %v", err)
+	}
+}
+
+// 回归：使用记录同样按 id+domain_uuid 校验，跨域读取返回 NOT_FOUND。
+func TestInviteService_ListRedemptions_RejectsCrossDomain(t *testing.T) {
+	svc, db := setupInviteService(t)
+	domainA := seedInviteDomain(t, db)
+	domainB := seedInviteDomain(t, db)
+	inviteB, err := svc.Create(domainB.UUID, "b", nil, 0, "owner-b")
+	if err != nil {
+		t.Fatalf("create invite in B: %v", err)
+	}
+	if _, err := svc.Consume(inviteB.Code, "user-x", true); err != nil {
+		t.Fatalf("consume invite in B: %v", err)
+	}
+
+	if _, _, err := svc.ListRedemptions(domainA.UUID, inviteB.ID, 1, 10); !pkg.IsCode(err, pkg.NOT_FOUND) {
+		t.Fatalf("cross-domain redemptions err = %v, want NOT_FOUND", err)
+	}
+	items, total, err := svc.ListRedemptions(domainB.UUID, inviteB.ID, 1, 10)
+	if err != nil {
+		t.Fatalf("owner-domain redemptions: %v", err)
+	}
+	if total != 1 || len(items) != 1 {
+		t.Fatalf("redemptions total=%d len=%d, want 1/1", total, len(items))
 	}
 }

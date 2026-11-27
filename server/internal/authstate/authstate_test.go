@@ -1,11 +1,16 @@
 package authstate
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"GOSpeak/internal/config"
+	"GOSpeak/internal/logger"
+
+	"github.com/sirupsen/logrus"
 )
 
 var errKeyExists = errors.New("signing key exists")
@@ -15,6 +20,13 @@ type fakeBackend struct {
 	createdAt int64
 	history   []string
 	setCalls  int
+
+	// 故障注入：非 nil 时对应方法返回该错误（用于轮换失败路径）。
+	getKeyErr     error
+	addHistoryErr error
+	updateErr     error
+	updateCalls   int
+
 	blacklist map[string]time.Time
 	families  map[string]bool
 }
@@ -44,6 +56,9 @@ func (f *fakeBackend) IsBlacklistedErr(jti string) (bool, error) {
 }
 
 func (f *fakeBackend) GetSigningKey() (string, bool, error) {
+	if f.getKeyErr != nil {
+		return "", false, f.getKeyErr
+	}
 	if f.activeKey == "" {
 		return "", false, nil
 	}
@@ -61,6 +76,10 @@ func (f *fakeBackend) SetSigningKey(key string, createdAtUnix int64) error {
 }
 
 func (f *fakeBackend) UpdateSigningKey(key string, createdAtUnix int64) error {
+	f.updateCalls++
+	if f.updateErr != nil {
+		return f.updateErr
+	}
 	f.history = append(f.history, f.activeKey)
 	f.activeKey = key
 	f.createdAt = createdAtUnix
@@ -72,6 +91,9 @@ func (f *fakeBackend) GetCreatedAt() (int64, bool, error) {
 }
 
 func (f *fakeBackend) AddHistoryKey(key string) error {
+	if f.addHistoryErr != nil {
+		return f.addHistoryErr
+	}
 	for _, k := range f.history {
 		if k == key {
 			return nil
@@ -160,7 +182,10 @@ func TestRotateSigningKey_KeepsHistory(t *testing.T) {
 	SetBackend(b)
 
 	old := GetSigningKey()
-	next := RotateSigningKey()
+	next, err := RotateSigningKey()
+	if err != nil {
+		t.Fatalf("RotateSigningKey: %v", err)
+	}
 	if string(old) == string(next) {
 		t.Fatal("rotated key must differ")
 	}
@@ -222,5 +247,114 @@ func TestBlacklistAndRefreshFamily_Backend(t *testing.T) {
 	marked, err = MarkRefreshFamilyUsed("fam-2")
 	if err != nil || marked {
 		t.Fatalf("second family mark = %v, %v; want false, nil", marked, err)
+	}
+}
+
+// 审查项 rev-auth-be：历史键写入失败时，轮换必须中止并保留 active key。
+// 若继续替换 active key，旧 token 在过渡期会因缺历史键而验签失败（ParseToken
+// 只按 active + history 验签），等于把所有在线会话静默踢下线。
+func TestRotateSigningKey_AbortsWhenHistoryWriteFails(t *testing.T) {
+	resetAuthState(t)
+	production = true
+	b := newFakeBackend()
+	SetBackend(b)
+
+	old := string(GetSigningKey())
+	if old == "" {
+		t.Fatal("expected an initial signing key")
+	}
+	b.addHistoryErr = errors.New("kv write failed")
+	b.updateCalls = 0
+
+	got, err := RotateSigningKey()
+	if err == nil {
+		t.Fatal("expected rotation to be aborted")
+	}
+	if !errors.Is(err, ErrRotationAborted) {
+		t.Fatalf("error should wrap ErrRotationAborted, got %v", err)
+	}
+	if string(got) != old {
+		t.Fatalf("returned key = %q, want current active key %q", got, old)
+	}
+	if b.activeKey != old {
+		t.Fatalf("active key = %q, want unchanged %q", b.activeKey, old)
+	}
+	if b.updateCalls != 0 {
+		t.Fatalf("UpdateSigningKey must not be called when backup fails, calls = %d", b.updateCalls)
+	}
+	// 旧 key 仍必须可验签：在线会话不能被踢下线。
+	found := false
+	for _, k := range GetAllSigningKeys() {
+		if string(k) == old {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("old key must remain verifiable after aborted rotation")
+	}
+}
+
+// active key 读取失败时同样中止：状态未知时替换签名键太危险。
+func TestRotateSigningKey_AbortsWhenActiveKeyReadFails(t *testing.T) {
+	resetAuthState(t)
+	production = true
+	b := newFakeBackend()
+	SetBackend(b)
+
+	old := string(GetSigningKey())
+	b.getKeyErr = errors.New("kv read failed")
+	b.updateCalls = 0
+
+	got, err := RotateSigningKey()
+	if err == nil || !errors.Is(err, ErrRotationAborted) {
+		t.Fatalf("expected ErrRotationAborted, got key=%q err=%v", got, err)
+	}
+	if got != nil {
+		t.Fatalf("key is unknown when the active-key read fails, got %q", got)
+	}
+	if b.activeKey != old {
+		t.Fatalf("active key = %q, want unchanged %q", b.activeKey, old)
+	}
+	if b.updateCalls != 0 {
+		t.Fatalf("UpdateSigningKey must not be called, calls = %d", b.updateCalls)
+	}
+}
+
+// 中止轮换的 ERROR 日志必须可定位故障，但不能出现密钥明文。
+func TestRotateSigningKey_AbortLogHasNoKeyMaterial(t *testing.T) {
+	resetAuthState(t)
+	production = true
+	b := newFakeBackend()
+	SetBackend(b)
+
+	old := string(GetSigningKey())
+
+	var buf bytes.Buffer
+	prevOut := logger.L().Out
+	prevLevel := logger.L().Level
+	prevFormatter := logger.L().Formatter
+	logger.L().SetOutput(&buf)
+	logger.L().SetLevel(logrus.ErrorLevel)
+	logger.L().SetFormatter(&logrus.JSONFormatter{})
+	t.Cleanup(func() {
+		logger.L().SetOutput(prevOut)
+		logger.L().SetLevel(prevLevel)
+		logger.L().SetFormatter(prevFormatter)
+	})
+
+	b.addHistoryErr = errors.New("kv write failed")
+	if _, err := RotateSigningKey(); err == nil {
+		t.Fatal("expected rotation to be aborted")
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "rotation aborted") {
+		t.Fatalf("expected an ERROR log about the aborted rotation, got %q", out)
+	}
+	if !strings.Contains(out, "level=error") && !strings.Contains(out, "\"level\":\"error\"") {
+		t.Fatalf("aborted rotation must be logged at ERROR level, got %q", out)
+	}
+	if strings.Contains(out, old) {
+		t.Fatalf("log leaked signing key material: %q", out)
 	}
 }

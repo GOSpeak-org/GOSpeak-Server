@@ -35,7 +35,7 @@ type createInviteRequest struct {
 func (h *InviteHandler) Create(c *gin.Context) {
 	var req createInviteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {
@@ -62,7 +62,7 @@ type domainUUIDRequest struct {
 func (h *InviteHandler) List(c *gin.Context) {
 	var req domainUUIDRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {
@@ -85,14 +85,16 @@ type disableInviteRequest struct {
 func (h *InviteHandler) Disable(c *gin.Context) {
 	var req disableInviteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {
 		pkg.Fail(c, pkg.FORBIDDEN, "missing domain invite manage permission")
 		return
 	}
-	if err := h.svc.Disable(req.InviteID, currentUserUUID(c)); err != nil {
+	// 权限按 body 的 domain_uuid 判定，因此停用也必须按 id+domain_uuid 校验归属，
+	// 否则 A 域管理员可以用 B 域的 invite_id 停掉别人的邀请码。
+	if err := h.svc.Disable(req.DomainUUID, req.InviteID, currentUserUUID(c)); err != nil {
 		pkg.HandleError(c, err)
 		return
 	}
@@ -109,14 +111,14 @@ type redemptionsRequest struct {
 func (h *InviteHandler) Redemptions(c *gin.Context) {
 	var req redemptionsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, err.Error())
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {
 		pkg.Fail(c, pkg.FORBIDDEN, "missing domain invite manage permission")
 		return
 	}
-	items, total, err := h.svc.ListRedemptions(req.InviteID, req.Page, req.PageSize)
+	items, total, err := h.svc.ListRedemptions(req.DomainUUID, req.InviteID, req.Page, req.PageSize)
 	if err != nil {
 		pkg.HandleError(c, err)
 		return

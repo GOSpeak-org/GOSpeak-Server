@@ -21,6 +21,8 @@
 - **开发**用静态 `JWT_KEY`：内嵌 NATS 重启不换键，避免所有人被踢下线。
 - **生产**用随机键，首启写入 Backend；并发首启输掉的一方重新读取，不覆盖。
 - 轮换由 `StartKeyRotationLoop` 驱动；`ShouldRotateKey` 在后端故障时**跳过本轮**（重复轮换会挤掉历史键、踢掉在线会话）。
+- `RotateSigningKey` 返回 `([]byte, error)`，顺序是「先把旧 key 写进 history，再写新 active key」。**history 写入失败（或读 active key 失败）时整轮中止**：active key 保持原值、返回包装了 `ErrRotationAborted` 的错误、并以 `AuthKV` 组件的 ERROR 记录（**日志里不得出现密钥内容**）。原因：`pkg.ParseToken` 只按 active + history 验签，缺历史键会让过渡期内的旧 token 全部验签失败，等于静默踢掉所有在线会话。history 是只增结构，所以「先 history 后 active」不需要回滚，只会留下多余的历史键。新 key 写入 history 失败只记 Warn（新 key 已是 active，验签正常，下次轮换会补上）。
+- 单测用 `fakeBackend` 的 `addHistoryErr` / `getKeyErr` / `updateErr` 注入故障；改轮换逻辑必须让 `TestRotateSigningKey_AbortsWhenHistoryWriteFails` 继续通过。
 - 历史键保留 `histTTL`（7 天），供 `GetAllSigningKeys` 验签过渡期 token。
 
 ## 约束

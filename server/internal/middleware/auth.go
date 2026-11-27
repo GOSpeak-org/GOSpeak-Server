@@ -224,6 +224,31 @@ func CurrentRole(c *gin.Context) string {
 	return c.GetString(ctxKeyRole)
 }
 
+// bearerToken 从 Authorization 头里取出 token。
+// 旧实现用 strings.TrimPrefix(header, "Bearer ") 只认大小写/空格完全一致的写法，
+// 客户端发 `bearer xxx` 或 `BEARER  xxx` 时会把整个字符串当裸 token，误判 TOKEN_WRONG。
+// 现在按空白切分并大小写不敏感地识别 scheme，同时保留「直传裸 token」的兼容行为。
+func bearerToken(header string) string {
+	fields := strings.Fields(header)
+	if len(fields) == 0 {
+		return ""
+	}
+	if strings.EqualFold(fields[0], "bearer") {
+		if len(fields) == 1 {
+			// 只有 scheme 没有 token：交给 VerifyToken 判 TOKEN_WRONG。
+			return ""
+		}
+		// JWT 本身不含空白；多余片段拼回去，让校验失败而不是悄悄截断。
+		return strings.Join(fields[1:], " ")
+	}
+	if len(fields) == 1 {
+		// 兼容直传裸 token（部分客户端与 EventSource 场景）。
+		return fields[0]
+	}
+	// 首段不是 bearer 且含空白：原样返回，交由 VerifyToken 判错。
+	return header
+}
+
 func JWTAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tokenHeader := c.Request.Header.Get("Authorization")
@@ -243,8 +268,8 @@ func JWTAuth() gin.HandlerFunc {
 			return
 		}
 
-		// Bearer 前缀或直传 token 均可，TrimPrefix 无前缀时原样返回。
-		tokenStr := strings.TrimPrefix(tokenHeader, "Bearer ")
+		// Bearer scheme 大小写不敏感（bearer/Bearer/BEARER 均可），也兼容直传裸 token。
+		tokenStr := bearerToken(tokenHeader)
 
 		claims, code := VerifyToken(tokenStr)
 		if code != pkg.SUCCESS {

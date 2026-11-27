@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 
 	"github.com/gin-gonic/gin"
@@ -52,7 +53,8 @@ func DefaultPasswordNeedsChange(userUUID string) (bool, error) {
 func RequirePasswordChanged() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		claims := CurrentUser(c)
-		if claims == nil || claims.Role != "admin" || claims.UserUUID == "" {
+		// 角色常量统一引用 model.RoleAdmin，避免角色改名时漏改。
+		if claims == nil || claims.Role != model.RoleAdmin || claims.UserUUID == "" {
 			c.Next()
 			return
 		}
