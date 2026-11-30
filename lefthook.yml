@@ -1,4 +1,15 @@
-# 本地门禁：保护 release 分支不被直接推送。
+# 本地门禁：统一提交身份，保护 release 分支不被直接推送。
+pre-commit:
+  commands:
+    "git identity gate":
+      run: |
+        name=$(git config user.name)
+        email=$(git config user.email)
+        if [ "$name" != "NoelOrin" ] || [ "$email" != "noelorin@outlook.com" ]; then
+          echo "拒绝：提交身份必须统一为 NoelOrin <noelorin@outlook.com>（当前 $name <$email>）。" >&2
+          exit 1
+        fi
+
 pre-push:
   commands:
     "protect release branch":
