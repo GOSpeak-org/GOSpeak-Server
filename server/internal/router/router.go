@@ -109,7 +109,7 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 		h.PageProxy.Register(r)
 	}
 
-	swaggerRoutes.Register(r)
+	registerSwagger(r, cfg)
 
 	api := r.Group("/api/v1")
 	authRoutes.Register(api.Group("/auth"), h.Auth)
@@ -187,6 +187,17 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 // serveSPA 托管前端构建产物。
 // 路径优先级：STATIC_DIR > /app/static > ./static > go:embed 内嵌资源。
 // 开发环境前端走 Vite；无外部目录且未嵌入前端时静默跳过。
+// registerSwagger 只在非生产环境注册 Swagger UI 与文档。
+//
+// 生产不暴露 /swagger：它把全部 API 形状、内部枚举与调试面板公开给任何访问者，
+// 且没有独立鉴权入口。非生产（dev/test/空 AppEnv）保持原行为，便于本地与联调。
+func registerSwagger(r *gin.Engine, cfg *config.Config) {
+	if cfg != nil && cfg.IsProduction() {
+		return
+	}
+	swaggerRoutes.Register(r)
+}
+
 func serveSPA(r *gin.Engine, cfg *config.Config) gin.HandlerFunc {
 	var fileServer http.Handler
 	var hasFile func(path string) bool

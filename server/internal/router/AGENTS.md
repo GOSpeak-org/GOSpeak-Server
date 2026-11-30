@@ -8,7 +8,7 @@
 /api/v1
 ├── 公开组            无中间件（auth/email/oauth/signal/invite 的一部分）
 ├── protected 组      JWTAuth() + BanCheck() + RequirePasswordChanged()，再按模块叠加 RequirePermission / RequireDomainMember
-└── 根路径            /ping /readyz /uploads/* /swagger/*（及 SPA 回退）
+└── 根路径            /ping /readyz /uploads/* /swagger/*（仅非生产；及 SPA 回退）
 ```
 
 **基线三件套 `JWTAuth() + BanCheck() + RequirePasswordChanged()`**（auth 子组走 `protectedNoPwdGate` 豁免第三件），没有访客守卫（GuestGuard 已随访客体系删除）。
@@ -31,4 +31,4 @@
 - 精确路由表**以各 `routes.go` 代码为准**，本文件不再维护清单（避免腐化）。
 - 新增模块：建 `routes/<module>/routes.go`，在其中区分 `Register`（公开）/ `RegisterProtected`，再到 `router.go` 挂组。
 - 权限用 `middleware.RequirePermission(permcode.X)`；域内资源用 `middleware.RequireDomainMember()`。
-- Swagger 使用 `locale: "zh-CN"`。
+- Swagger 使用 `locale: "zh-CN"`，且**只在非生产注册**（`registerSwagger` 判 `cfg.IsProduction()`）：生产环境 /swagger/* 落到 SPA 回退的 404，也不打印文档地址日志。不要改成生产可访问。

@@ -523,7 +523,10 @@ func StartGin(env EnvEnum) error {
 	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
 		scheme = "https"
 	}
-	logger.WithComponent("Swagger").Infof("API 文档地址: %s://localhost:%s/swagger/index.html", scheme, port)
+	// Swagger 只在非生产注册（见 router.registerSwagger），生产不打这条日志，避免指引到不存在的端点。
+	if !cfg.IsProduction() {
+		logger.WithComponent("Swagger").Infof("API 文档地址: %s://localhost:%s/swagger/index.html", scheme, port)
+	}
 
 	// 同源 LiveKit 反代：浏览器侧 serverUrl 为 wss://<域名>/livekit 时，
 	// 由应用把 /livekit/* 转发到 LIVEKIT_HOST（含 WebSocket 升级）。
