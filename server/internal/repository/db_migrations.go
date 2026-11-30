@@ -340,6 +340,12 @@ func migrationModels() []any {
 }
 
 func autoMigrate() error {
+	// domain_members 的 (domain_uuid, user_uuid) 要升级成唯一索引，必须先于 AutoMigrate：
+	// GORM 在 AutoMigrate 里会直接 CREATE UNIQUE INDEX，存量重复数据会让启动直接失败，
+	// 而 GORM 不会自己去重、也不会先 DROP 同名非唯一索引。
+	if err := migrateDomainMemberUniqueIndex(getDB()); err != nil {
+		return err
+	}
 	if err := getDB().AutoMigrate(migrationModels()...); err != nil {
 		return err
 	}
@@ -356,6 +362,10 @@ func autoMigrate() error {
 		return err
 	}
 	if err := migrateConversationQueryIndexes(getDB()); err != nil {
+		return err
+	}
+	// 会话活动表达式索引依赖 AutoMigrate 建好的表结构，放在调用链末尾。
+	if err := migrateConversationActivityIndex(getDB()); err != nil {
 		return err
 	}
 	return ensurePluginRequestLogUniqueIndex(getDB())
@@ -574,6 +584,138 @@ func migrateDefaultDomain(db *gorm.DB, ownerUUID string) error {
 
 	if err := SeedDefaultDomainRoles(db, defaultDomain.UUID); err != nil {
 		return fmt.Errorf("seed default domain roles: %w", err)
+	}
+	return nil
+}
+
+// ─── 索引收尾迁移（第三批） ───
+
+// dbDialect 返回小写的数据库方言名（sqlite / postgres / mysql）。
+func dbDialect(db *gorm.DB) string {
+	if db == nil || db.Dialector == nil {
+		return ""
+	}
+	return strings.ToLower(db.Dialector.Name())
+}
+
+// indexState 跨方言探测索引：是否存在、是否唯一。表名/索引名均为包内常量，不含用户输入。
+func indexState(db *gorm.DB, table, index string) (bool, bool, error) {
+	switch dbDialect(db) {
+	case "sqlite":
+		var rows []struct {
+			Name   string
+			Unique int
+		}
+		if err := db.Raw("SELECT name, [unique] FROM pragma_index_list(?)", table).Scan(&rows).Error; err != nil {
+			return false, false, fmt.Errorf("inspect sqlite index %s on %s: %w", index, table, err)
+		}
+		for _, row := range rows {
+			if row.Name == index {
+				return true, row.Unique != 0, nil
+			}
+		}
+		return false, false, nil
+	case "postgres":
+		var defs []string
+		if err := db.Raw("SELECT indexdef FROM pg_indexes WHERE tablename = ? AND indexname = ?", table, index).Scan(&defs).Error; err != nil {
+			return false, false, fmt.Errorf("inspect postgres index %s on %s: %w", index, table, err)
+		}
+		if len(defs) == 0 {
+			return false, false, nil
+		}
+		return true, strings.Contains(strings.ToUpper(defs[0]), "UNIQUE INDEX"), nil
+	case "mysql":
+		var nonUnique []int
+		if err := db.Raw("SELECT non_unique FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? LIMIT 1", table, index).Scan(&nonUnique).Error; err != nil {
+			return false, false, fmt.Errorf("inspect mysql index %s on %s: %w", index, table, err)
+		}
+		if len(nonUnique) == 0 {
+			return false, false, nil
+		}
+		return true, nonUnique[0] == 0, nil
+	}
+	return false, false, fmt.Errorf("unsupported database dialect %q", dbDialect(db))
+}
+
+// dropIndexByName 删除索引（MySQL 需要 DROP INDEX <name> ON <table> 语法）。
+func dropIndexByName(db *gorm.DB, table, index string) error {
+	if dbDialect(db) == "mysql" {
+		return db.Exec(fmt.Sprintf("DROP INDEX %s ON %s", index, table)).Error
+	}
+	return db.Exec(fmt.Sprintf("DROP INDEX %s", index)).Error
+}
+
+// dedupeDomainMembersSQL 删除每个 (domain_uuid, user_uuid) 除最早一行（最小 id）外的重复成员。
+// 子查询外再套一层派生表，兼容 MySQL「DELETE 不能在同一张表的子查询里引用目标表」的限制。
+const dedupeDomainMembersSQL = "DELETE FROM domain_members WHERE id NOT IN (" +
+	"SELECT keep_id FROM (SELECT MIN(id) AS keep_id FROM domain_members GROUP BY domain_uuid, user_uuid) AS dedup)"
+
+// domainMemberUniqueIndexName 与 model.DomainMember 上的 uniqueIndex 名称保持一致。
+const domainMemberUniqueIndexName = "idx_domain_member"
+
+// migrateDomainMemberUniqueIndex 为存量库把 domain_members 的
+// (domain_uuid, user_uuid) 普通索引升级为唯一索引。
+//
+// 幂等：先探测索引状态，已是唯一索引则直接返回（跑一次目录查询，不做 DML）；
+// 否则按「保留最早一行」去重，再 DROP 同名非唯一索引（SQLite/PG/MySQL 都无法原地改唯一性），
+// 最后创建唯一索引。任一步失败返回错误，由启动流程中止（不破坏既有数据：去重只删除重复行）。
+func migrateDomainMemberUniqueIndex(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable("domain_members") {
+		return nil
+	}
+	exists, unique, err := indexState(db, "domain_members", domainMemberUniqueIndexName)
+	if err != nil {
+		return fmt.Errorf("migrate domain_members unique index: %w", err)
+	}
+	if exists && unique {
+		return nil
+	}
+	if err := db.Exec(dedupeDomainMembersSQL).Error; err != nil {
+		return fmt.Errorf("migrate domain_members unique index: dedupe rows: %w", err)
+	}
+	if exists {
+		if err := dropIndexByName(db, "domain_members", domainMemberUniqueIndexName); err != nil {
+			return fmt.Errorf("migrate domain_members unique index: drop legacy non-unique index: %w", err)
+		}
+	}
+	if err := db.Exec("CREATE UNIQUE INDEX " + domainMemberUniqueIndexName + " ON domain_members (domain_uuid, user_uuid)").Error; err != nil {
+		return fmt.Errorf("migrate domain_members unique index: create index: %w", err)
+	}
+	return nil
+}
+
+// conversationActivityIndexName 供会话列表按 COALESCE(last_message_at, created_at) 排序/翻页。
+const conversationActivityIndexName = "idx_conv_part_activity"
+
+// migrateConversationActivityIndex 为会话列表补表达式索引，避免「全表扫描 + 排序」。
+//   - SQLite / PostgreSQL：表达式索引，按查询中的 COALESCE(...) DESC 排序；
+//   - MySQL 8.0.13+：函数索引写法 ((COALESCE(...)))，函数键部分不支持 DESC（B-tree 反扫等效）。
+//
+// 幂等：索引已存在则跳过；方言不支持时返回错误而不是静默跳过。
+func migrateConversationActivityIndex(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable("conversation_participants") {
+		return nil
+	}
+	exists, _, err := indexState(db, "conversation_participants", conversationActivityIndexName)
+	if err != nil {
+		return fmt.Errorf("migrate conversation activity index: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	var stmt string
+	switch dbDialect(db) {
+	case "sqlite", "postgres":
+		stmt = "CREATE INDEX IF NOT EXISTS " + conversationActivityIndexName +
+			" ON conversation_participants (COALESCE(last_message_at, created_at) DESC)"
+	case "mysql":
+		stmt = "CREATE INDEX " + conversationActivityIndexName +
+			" ON conversation_participants ((COALESCE(last_message_at, created_at)))"
+	default:
+		return fmt.Errorf("migrate conversation activity index: unsupported database dialect %q", dbDialect(db))
+	}
+	if err := db.Exec(stmt).Error; err != nil {
+		return fmt.Errorf("migrate conversation activity index: %w", err)
 	}
 	return nil
 }

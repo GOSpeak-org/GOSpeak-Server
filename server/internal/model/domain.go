@@ -33,10 +33,12 @@ func (d *Domain) BeforeCreate(_ *gorm.DB) error {
 }
 
 // DomainMember 用户-Domain 多对多关系。
+// (domain_uuid, user_uuid) 为唯一索引：同一用户在同一域只能有一条成员记录。
+// service 层「先查后插」在并发入域时存在窗口，唯一索引由数据库兜底。
 type DomainMember struct {
 	ID         uint      `gorm:"primaryKey" json:"id"`
-	DomainUUID string    `gorm:"size:32;index:idx_domain_member,priority:1;not null" json:"domain_uuid"`
-	UserUUID   string    `gorm:"type:uuid;index:idx_domain_member,priority:2;not null" json:"user_uuid"`
+	DomainUUID string    `gorm:"size:32;uniqueIndex:idx_domain_member,priority:1;not null" json:"domain_uuid"`
+	UserUUID   string    `gorm:"type:uuid;uniqueIndex:idx_domain_member,priority:2;not null" json:"user_uuid"`
 	Nickname   string    `gorm:"size:64" json:"nickname"`
 	RoleName   string    `gorm:"size:32;default:member" json:"role_name"`
 	JoinedAt   time.Time `json:"joined_at"`
