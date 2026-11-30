@@ -9,13 +9,18 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"GOSpeak/internal/protocol"
 )
 
 type eventEntry struct {
-	Name    string
-	Dir     string
-	Ack     bool
-	Payload string
+	Name       string
+	Dir        string
+	Ack        bool
+	Payload    string
+	AckData    string
+	AckError   string
+	AckErrorIn string
 }
 
 type structDef struct {
@@ -39,15 +44,14 @@ func Generate(pkgDir string) (map[string]string, error) {
 		return nil, fmt.Errorf("parse %s: %w", pkgDir, err)
 	}
 	g := &gen{fset: fset, consts: map[string]string{}, structs: map[string]*structDef{}, goNameByWire: map[string]string{}}
-	// 两阶段：先全量收集常量/struct（Catalog 条目引用跨文件常量），再解析 Catalog。
-	for _, pkg := range pkgs {
-		for _, file := range pkg.Files {
-			g.walkFile(file, phaseCollect)
-		}
-	}
-	for _, pkg := range pkgs {
-		for _, file := range pkg.Files {
-			g.walkFile(file, phaseCatalog)
+	// 三阶段：先收集常量并登记全部 struct 名（Catalog 条目引用跨文件常量，
+	// struct 字段可能引用其他文件里的 struct，如 ack_results.go → payloads.go），
+	// 再解析 struct 字段，最后解析 Catalog；每阶段都遍历全部文件，结果与文件顺序无关。
+	for _, phase := range []parsePhase{phaseCollect, phaseStructFields, phaseCatalog} {
+		for _, pkg := range pkgs {
+			for _, file := range pkg.Files {
+				g.walkFile(file, phase)
+			}
 		}
 	}
 	for constName, value := range g.consts {
@@ -80,7 +84,11 @@ type gen struct {
 type parsePhase int
 
 const (
+	// phaseCollect 收集字符串常量并登记 struct 名（不解析字段）。
 	phaseCollect parsePhase = iota
+	// phaseStructFields 解析 struct 字段；此时全部 struct 名已登记，跨文件引用可解析。
+	phaseStructFields
+	// phaseCatalog 解析 Catalog 复合字面量。
 	phaseCatalog
 )
 
@@ -124,11 +132,21 @@ func (g *gen) genSpec(spec ast.Spec, phase parsePhase) {
 		if !ok {
 			return
 		}
-		def := &structDef{Name: s.Name.Name}
-		for _, field := range st.Fields.List {
-			def.Fields = append(def.Fields, g.field(field)...)
+		switch phase {
+		case phaseCollect:
+			// 先只登记名字：字段类型可能引用其他文件中的 struct，
+			// 先登记全部名字再解析字段，产物才与文件遍历顺序无关。
+			g.structs[s.Name.Name] = &structDef{Name: s.Name.Name}
+		case phaseStructFields:
+			def := g.structs[s.Name.Name]
+			if def == nil {
+				def = &structDef{Name: s.Name.Name}
+				g.structs[s.Name.Name] = def
+			}
+			for _, field := range st.Fields.List {
+				def.Fields = append(def.Fields, g.field(field)...)
+			}
 		}
-		g.structs[s.Name.Name] = def
 	}
 }
 
@@ -165,12 +183,26 @@ func (g *gen) parseCatalog(cl *ast.CompositeLit) {
 					g.fail(p.Pos(), fmt.Errorf("Ack must be bool literal"))
 				}
 				entry.Ack = id.Name == "true"
-			case "Payload":
+			case "Payload", "AckData", "AckError":
 				v, ok := constString(p.Value)
 				if !ok {
-					g.fail(p.Pos(), fmt.Errorf("Payload must be a string literal naming a struct"))
+					g.fail(p.Pos(), fmt.Errorf("%s must be a string literal naming a struct", keyIdent.Name))
 				}
-				entry.Payload = v
+				switch keyIdent.Name {
+				case "Payload":
+					entry.Payload = v
+				case "AckData":
+					entry.AckData = v
+				default:
+					entry.AckError = v
+				}
+			case "AckErrorIn":
+				// 失败通道：帧级 error（AckErrorInEnvelope）或 data.error（AckErrorInData）。
+				v, err := g.strOrConst(p.Value)
+				if err != nil {
+					g.fail(p.Pos(), err)
+				}
+				entry.AckErrorIn = v
 			}
 		}
 		g.catalog = append(g.catalog, entry)
@@ -333,6 +365,35 @@ func (g *gen) validate() error {
 				return fmt.Errorf("event %s: payload struct %q not found in package", e.Name, e.Payload)
 			}
 		}
+		if err := g.validateAck(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAck 校验 ACK 结果两态：Ack=true 必须声明失败载荷与通道，
+// Ack=false 不得声明任何 ACK 结果字段；AckData 允许 ""（无 data）或基础类型。
+func (g *gen) validateAck(e eventEntry) error {
+	if !e.Ack {
+		if e.AckData != "" || e.AckError != "" || e.AckErrorIn != "" {
+			return fmt.Errorf("event %s: ack result declared but Ack=false", e.Name)
+		}
+		return nil
+	}
+	if e.AckError == "" || e.AckErrorIn == "" {
+		return fmt.Errorf("event %s: Ack=true must declare AckError and AckErrorIn", e.Name)
+	}
+	if e.AckErrorIn != "data" && e.AckErrorIn != "error" {
+		return fmt.Errorf("event %s: invalid AckErrorIn %q", e.Name, e.AckErrorIn)
+	}
+	if _, ok := g.structs[e.AckError]; !ok {
+		return fmt.Errorf("event %s: ack error struct %q not found in package", e.Name, e.AckError)
+	}
+	if e.AckData != "" {
+		if _, ok := g.structs[e.AckData]; !ok && !protocol.IsAckBaseType(e.AckData) {
+			return fmt.Errorf("event %s: ack data %q is neither a struct nor a base type", e.Name, e.AckData)
+		}
 	}
 	return nil
 }
@@ -408,22 +469,22 @@ func (g *gen) emitEvents() string {
 func (g *gen) emitPayloads() string {
 	var b bytes.Buffer
 	b.WriteString(generatedHeader)
-	b.WriteString("// WS 事件 payload 类型：来源 app/server/internal/protocol/payloads.go\n")
-	// 只输出 wire 事件引用的 payload（含嵌套依赖）；Internal 事件的 payload 不产出 TS。
+	b.WriteString("// WS 事件 payload / ACK 结果类型：来源 app/server/internal/protocol/{payloads,ack_results}.go\n")
+	// 只输出 wire 事件引用的 payload 与 ACK 结果 struct（含嵌套依赖）；
+	// Internal 事件的 payload 与基础类型（AckData="string" 等）不产出 TS。
 	referenced := map[string]bool{}
 	var collect func(name string)
 	collect = func(name string) {
-		if referenced[name] {
+		def, ok := g.structs[name]
+		if !ok || referenced[name] {
 			return
 		}
 		referenced[name] = true
-		if def, ok := g.structs[name]; ok {
-			for _, f := range def.Fields {
-				// 字段类型里的自定义 struct 引用递归收集
-				for cand := range g.structs {
-					if strings.Contains(f.Type, cand) {
-						collect(cand)
-					}
+		for _, f := range def.Fields {
+			// 字段类型里的自定义 struct 引用递归收集
+			for cand := range g.structs {
+				if strings.Contains(f.Type, cand) {
+					collect(cand)
 				}
 			}
 		}
@@ -431,6 +492,13 @@ func (g *gen) emitPayloads() string {
 	for _, e := range g.wireEvents() {
 		if e.Payload != "" {
 			collect(e.Payload)
+		}
+		// ACK 结果两态：成功 data（struct 时）与失败载荷都要进入产物。
+		if e.AckData != "" {
+			collect(e.AckData)
+		}
+		if e.AckError != "" {
+			collect(e.AckError)
 		}
 	}
 	names := make([]string, 0, len(referenced))
@@ -467,7 +535,21 @@ func (g *gen) emitPayloads() string {
 func (g *gen) emitEnvelope() string {
 	var b bytes.Buffer
 	b.WriteString(generatedHeader)
-	b.WriteString(`// ACK 信封约定（与 ws.ACK 对应）：成功 data 携带结果、失败走 error 通道。
+	// ACK 结果 map 引用的 payload struct 在同目录 payloads.ts：显式 import type，
+	// 保持 envelope.ts 可独立编译（模板里不含跨文件隐式引用）。
+	if names := g.ackReferencedStructs(); len(names) > 0 {
+		single := "import type { " + strings.Join(names, ", ") + " } from \"./payloads\";"
+		if len(single) <= 80 {
+			b.WriteString(single + "\n\n")
+		} else {
+			b.WriteString("import type {\n")
+			for _, name := range names {
+				fmt.Fprintf(&b, "\t%s,\n", name)
+			}
+			b.WriteString("} from \"./payloads\";\n\n")
+		}
+	}
+	b.WriteString(`// ACK 信封约定（与 ws.ACK 对应）：成功 data 携带结果，失败按事件的 errorIn 走两条通道。
 // emitAck 成功路径 resolve 的是 data 本身（非信封）。
 export interface AckFrame<T = unknown> {
 	id?: string;
@@ -476,14 +558,85 @@ export interface AckFrame<T = unknown> {
 	error?: { code: number; message: string };
 }
 
-// AckPayload<T>：emitAck 成功路径 resolve 的 data 类型。
-// 服务端没有声明 ACK 结果类型：ws.ACK.Data 是 interface{}，handler 直接返回
-// raw JSON 字符串，Catalog 也只用 Payload 描述请求体。因此 ACK data 无法从这里
-// 推导，AckResult 恒为 unknown —— 不要用 c2s 请求 payload 冒充 ACK 类型。
-// 调用方需要具体类型时，在取用处自行标注（如本地泛型包装 emitAck<T> 或类型断言）。
-export type AckPayload<T> = T;
+// ACK 成功结果（来源 internal/protocol Catalog 的 AckData）。
+// 服务端把 handler 返回的 JSON 文本放进 ACK.data（wire 上是字符串），
+// 客户端 emitAck 解析后得到这里的类型；undefined 表示成功 ACK 无业务 data。
+export interface AckDataMap {
+`)
+	for _, e := range g.ackEvents() {
+		dataType := "undefined"
+		if e.AckData != "" {
+			dataType = e.AckData
+		}
+		fmt.Fprintf(&b, "\t%q: %s;\n", e.Name, dataType)
+	}
+	b.WriteString("}\n\n")
+	b.WriteString(`export type AckEventName = keyof AckDataMap;
 
-export type AckResult = AckPayload<unknown>;
+// AckResult<E>：emitAck 成功 resolve 的值（具体类型，不再是 unknown）。
+export type AckResult<E extends AckEventName = AckEventName> = AckDataMap[E];
+
+// ACK 失败载荷（来源 Catalog 的 AckError）：
+// errorIn = "data" 时为 data.error（room 族，无错误码）；
+// errorIn = "error" 时为帧级 ACK.error（{code, message}）。
+export interface AckFailureMap {
+`)
+	for _, e := range g.ackEvents() {
+		fmt.Fprintf(&b, "\t%q: %s;\n", e.Name, e.AckError)
+	}
+	b.WriteString("}\n\n")
+	b.WriteString(`export type AckFailure<E extends AckEventName = AckEventName> =
+	AckFailureMap[E];
+
+// 失败载荷所在通道，与 AckFailureMap 一一对应。
+export const ACK_ERROR_IN = {
+`)
+	for _, e := range g.ackEvents() {
+		fmt.Fprintf(&b, "\t%q: %q,\n", e.Name, e.AckErrorIn)
+	}
+	b.WriteString("} as const satisfies Record<AckEventName, \"data\" | \"error\">;\n\n")
+	b.WriteString(`export type AckErrorIn<E extends AckEventName = AckEventName> =
+	(typeof ACK_ERROR_IN)[E];
+
+// AckWireData<E>：wire 上 ACK.data 的完整类型——成功结果，或 data 通道的失败载荷
+// （仅 errorIn = "data" 的事件并入失败载荷；"error" 通道的失败不进 data）。
+export type AckWireData<E extends AckEventName = AckEventName> =
+	(typeof ACK_ERROR_IN)[E] extends "data"
+		? AckResult<E> | AckFailure<E>
+		: AckResult<E>;
+
+// AckPayload<T>：emitAck 成功路径 resolve 的 data 类型（保留原有语义）。
+export type AckPayload<T> = T;
 `)
 	return b.String()
+}
+
+// ackReferencedStructs 返回 ACK 结果 map 里引用的、定义在 payloads.ts 的 struct 名（排序去重）。
+func (g *gen) ackReferencedStructs() []string {
+	set := map[string]bool{}
+	for _, e := range g.ackEvents() {
+		if _, ok := g.structs[e.AckData]; ok {
+			set[e.AckData] = true
+		}
+		if _, ok := g.structs[e.AckError]; ok {
+			set[e.AckError] = true
+		}
+	}
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// ackEvents 返回需要 ACK 的 wire 事件（按事件名排序，保证产物稳定）。
+func (g *gen) ackEvents() []eventEntry {
+	var out []eventEntry
+	for _, e := range g.wireEvents() {
+		if e.Ack {
+			out = append(out, e)
+		}
+	}
+	return out
 }

@@ -68,16 +68,51 @@ const (
 	EventAnnouncementNew = "announcement:new"
 )
 
+const (
+	// AckErrorInEnvelope 失败走帧级 ACK.error（{code, message}）。
+	AckErrorInEnvelope = "error"
+	// AckErrorInData 失败走 ACK.data.error（room 族历史约定，仅错误消息、无错误码）。
+	AckErrorInData = "data"
+)
+
 // Event 是目录中的一个事件条目。
 type Event struct {
 	Name    string    // wire 事件名
 	Dir     Direction // 方向；DirInternal 不产出前端 TS
 	Ack     bool      // 上行是否需要 ACK（仅 c2s/both 有意义）
 	Payload string    // payloads.go 中的 struct 名；"" 表示该事件无业务字段（内部连接事件等）
+
+	// 以下三项描述 ACK 结果的两态，仅 Ack=true 的事件声明（genprotocol 生成
+	// TS 的 AckResultMap；catalog_test 校验三者的完整性）。
+
+	// AckData 成功 ACK 的 data 类型：ack_results.go 中的 struct 名、
+	// ackBaseTypes 里的基础类型，或 ""（成功 ACK 无业务 data）。
+	AckData string
+	// AckError 失败 ACK 的载荷 struct 名：AckError（帧级）或 RoomAckError（data 级）。
+	AckError string
+	// AckErrorIn 失败载荷所在通道：AckErrorInEnvelope / AckErrorInData。
+	AckErrorIn string
 }
 
-// payloadStructs 供测试校验 Payload 引用；每新增 payload struct 同步登记。
+// ackBaseTypes 是 AckData 允许直接引用的基础类型（wire 上是裸标量）。
+// 当前只有 room:leave：成功 ACK 的 data 是房间名字符串。
+var ackBaseTypes = map[string]bool{
+	"string": true,
+}
+
+// IsAckBaseType 判断名字是否为 AckData 允许的基础类型（genprotocol 共用同一集合）。
+func IsAckBaseType(name string) bool {
+	return ackBaseTypes[name]
+}
+
+// payloadStructs 供测试校验 Payload / AckData / AckError 引用；
+// 每新增 payload struct（含 ACK 结果 struct）同步登记。
 var payloadStructs = map[string]bool{
+	"RoomJoinAck":    true,
+	"RoomJoinSFUAck": true,
+	"AckError":       true,
+	"RoomAckError":   true,
+
 	"RoomRequest":           true,
 	"RoomListRequest":       true,
 	"RoomKickRequest":       true,
@@ -184,10 +219,13 @@ var Catalog = []Event{
 	{Name: EventDisconnect, Dir: DirInternal},
 
 	{Name: EventRoomCreate, Dir: DirClientToServer, Payload: "RoomRequest"},
-	{Name: EventRoomJoin, Dir: DirClientToServer, Ack: true, Payload: "RoomRequest"},
-	{Name: EventRoomLeave, Dir: DirClientToServer, Ack: true, Payload: "RoomRequest"},
+	{Name: EventRoomJoin, Dir: DirClientToServer, Ack: true, Payload: "RoomRequest",
+		AckData: "RoomJoinAck", AckError: "RoomAckError", AckErrorIn: AckErrorInData},
+	{Name: EventRoomLeave, Dir: DirClientToServer, Ack: true, Payload: "RoomRequest",
+		AckData: "string", AckError: "RoomAckError", AckErrorIn: AckErrorInData},
 	{Name: EventRoomList, Dir: DirClientToServer, Payload: "RoomListRequest"},
-	{Name: EventRoomJoinSFU, Dir: DirClientToServer, Ack: true, Payload: "RoomRequest"},
+	{Name: EventRoomJoinSFU, Dir: DirClientToServer, Ack: true, Payload: "RoomRequest",
+		AckData: "RoomJoinSFUAck", AckError: "RoomAckError", AckErrorIn: AckErrorInData},
 
 	{Name: EventRoomCreated, Dir: DirServerToClient},
 	{Name: EventRoomLeft, Dir: DirServerToClient, Payload: "RoomLeftPayload"},
@@ -212,17 +250,23 @@ var Catalog = []Event{
 
 	{Name: EventSFUProviderChanged, Dir: DirServerToClient, Payload: "SFUProviderChangedPayload"},
 
-	{Name: EventMessageSend, Dir: DirClientToServer, Ack: true, Payload: "MessageSendPayload"},
-	{Name: EventMessageEdit, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload"},
-	{Name: EventMessageDelete, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload"},
-	{Name: EventMessageReact, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload"},
-	{Name: EventMessageUnreact, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload"},
+	{Name: EventMessageSend, Dir: DirClientToServer, Ack: true, Payload: "MessageSendPayload",
+		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
+	{Name: EventMessageEdit, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload",
+		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
+	{Name: EventMessageDelete, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload",
+		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
+	{Name: EventMessageReact, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload",
+		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
+	{Name: EventMessageUnreact, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload",
+		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
 	{Name: EventMessageCreated, Dir: DirServerToClient, Payload: "MessageDTO"},
 	{Name: EventMessageUpdated, Dir: DirServerToClient, Payload: "MessageDTO"},
 	{Name: EventMessageDeleted, Dir: DirServerToClient, Payload: "MessageDTO"},
 	{Name: EventMessageReaction, Dir: DirServerToClient, Payload: "MessageReactionPayload"},
 
-	{Name: EventPrivateSend, Dir: DirClientToServer, Ack: true, Payload: "PrivateSendPayload"},
+	{Name: EventPrivateSend, Dir: DirClientToServer, Ack: true, Payload: "PrivateSendPayload",
+		AckData: "MessageDTO", AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
 	{Name: EventPrivateNew, Dir: DirServerToClient, Payload: "MessageDTO"},
 
 	{Name: EventAnnouncementNew, Dir: DirServerToClient, Payload: "AnnouncementPayload"},

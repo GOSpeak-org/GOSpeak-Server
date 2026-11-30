@@ -1,5 +1,10 @@
 // GENERATED — 手改无效，跑 go run ./cmd/gen-protocol -out <dir>
-// WS 事件 payload 类型：来源 app/server/internal/protocol/payloads.go
+// WS 事件 payload / ACK 结果类型：来源 app/server/internal/protocol/{payloads,ack_results}.go
+export interface AckError {
+	code: number;
+	message: string;
+}
+
 export interface AnnouncementPayload {
 	uuid: string;
 	scope_type: string;
@@ -120,6 +125,17 @@ export interface PrivateSendPayload {
 	client_nonce?: string;
 }
 
+export interface RoomAckError {
+	error: string;
+	room?: string;
+	identity?: string;
+	muted?: boolean;
+	permanent?: boolean;
+	remaining?: number;
+	limit?: number;
+	count?: number;
+}
+
 export interface RoomActiveSpeakersPayload {
 	room: string;
 	domain_uuid?: string;
@@ -143,6 +159,18 @@ export interface RoomInfo {
 	created_by?: string;
 	group_uuid?: string;
 	sort_order: number;
+}
+
+export interface RoomJoinAck {
+	room: string;
+	identity: string;
+}
+
+export interface RoomJoinSFUAck {
+	ok: boolean;
+	room: string;
+	identity: string;
+	members: MemberInfo[];
 }
 
 export interface RoomKickRequest {
