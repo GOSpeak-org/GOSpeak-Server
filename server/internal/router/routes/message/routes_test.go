@@ -10,6 +10,7 @@ import (
 	"GOSpeak/internal/handler"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
+	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
 	"GOSpeak/internal/service"
 
@@ -37,6 +38,8 @@ func TestRegisterProtectedMessageRoutes(t *testing.T) {
 		"/message/messages/list",
 		"/message/messages/search",
 		"/message/messages/react",
+		"/message/messages/mark-read",
+		"/message/messages/unread",
 	} {
 		if counts[path] == 0 {
 			t.Fatalf("missing route %s", path)
@@ -66,6 +69,7 @@ func TestMessageHandler_CRUD_AllowedThroughProtectedRoutesWithoutGlobalPermissio
 		&model.Message{},
 		&model.MessageMention{},
 		&model.MessageReaction{},
+		&model.RoomReadCursor{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -106,6 +110,7 @@ func TestMessageHandler_CRUD_AllowedThroughProtectedRoutesWithoutGlobalPermissio
 	}
 	roomSvc := service.NewRoomService(repository.NewRoomRepository(db))
 	msgSvc := service.NewMessageService(repository.NewMessageRepository(db), repository.NewRoomRepository(db), domainSvc, nil)
+	msgSvc.SetRoomReadCursorRepo(repository.NewRoomReadCursorRepository(db))
 	h := handler.NewMessageHandler(msgSvc, nil, roomSvc, domainSvc)
 
 	r := gin.New()
@@ -137,6 +142,8 @@ func TestMessageHandler_CRUD_AllowedThroughProtectedRoutesWithoutGlobalPermissio
 		{name: "list", path: "/message/messages/list", payload: map[string]string{"room_uuid": room.UUID}},
 		{name: "search", path: "/message/messages/search", payload: map[string]string{"room_uuid": room.UUID, "query": "hello"}},
 		{name: "react", path: "/message/messages/react", payload: map[string]string{"room_uuid": room.UUID, "message_uuid": msgUUID, "emoji": "👍"}},
+		{name: "mark-read", path: "/message/messages/mark-read", payload: map[string]string{"room_uuid": room.UUID, "message_uuid": msgUUID}},
+		{name: "unread", path: "/message/messages/unread", payload: map[string]string{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			resp := postMessageJSON(t, r, tt.path, tt.payload)
@@ -167,4 +174,279 @@ func postMessageJSON(t *testing.T, r *gin.Engine, path string, payload map[strin
 func messageResponseCode(resp map[string]interface{}) int {
 	code, _ := resp["code"].(float64)
 	return int(code)
+}
+
+// ─── 未读游标 HTTP 接口（P3-3）───
+
+// newUnreadTestEnv 构造一个带域/房间/成员与未读游标仓储的受保护路由环境。
+// 返回 gin 引擎、数据库与种子标识，供 mark-read / unread 用例复用。
+type unreadTestEnv struct {
+	engine   *gin.Engine
+	db       *gorm.DB
+	domain   *model.Domain
+	room     *model.Room
+	msgUUID  string
+	userUUID string
+}
+
+func newUnreadTestEnv(t *testing.T) *unreadTestEnv {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	middleware.SetDomainChecker(func(_, _ string) bool { return true })
+	t.Cleanup(func() { middleware.SetDomainChecker(nil) })
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := db.AutoMigrate(
+		&model.User{}, &model.Room{}, &model.Domain{}, &model.DomainMember{},
+		&model.DomainRole{}, &model.DomainRolePermission{},
+		&model.Message{}, &model.MessageMention{}, &model.MessageReaction{},
+		&model.RoomReadCursor{},
+	); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	domain := &model.Domain{Name: "UnreadDomain", OwnerUUID: "owner-1"}
+	if err := db.Create(domain).Error; err != nil {
+		t.Fatalf("seed domain: %v", err)
+	}
+	if err := repository.SeedDefaultDomainRoles(db, domain.UUID); err != nil {
+		t.Fatalf("seed roles: %v", err)
+	}
+	// member 角色默认持有 PermMessageRead。
+	if err := db.Create(&model.DomainMember{
+		DomainUUID: domain.UUID, UserUUID: "member-1", RoleName: model.DomainRoleMember,
+	}).Error; err != nil {
+		t.Fatalf("seed member: %v", err)
+	}
+	// 一个无 PermMessageRead 的角色，用于权限拒绝分支。
+	if err := repository.NewDomainRoleRepository(db).CreateRoleWithPermissions(
+		&model.DomainRole{DomainUUID: domain.UUID, Name: "no-read"}, nil,
+	); err != nil {
+		t.Fatalf("create no-read role: %v", err)
+	}
+	if err := db.Create(&model.DomainMember{
+		DomainUUID: domain.UUID, UserUUID: "noread-1", RoleName: "no-read",
+	}).Error; err != nil {
+		t.Fatalf("seed no-read member: %v", err)
+	}
+
+	room := &model.Room{Name: "chat", DomainUUID: domain.UUID, Type: model.RoomTypeText}
+	if err := db.Create(room).Error; err != nil {
+		t.Fatalf("seed room: %v", err)
+	}
+	msg := &model.Message{
+		RoomUUID: room.UUID, AuthorID: "member-1", AuthorUUID: "member-1",
+		Content: "hello", ConversationType: model.ConversationTypeRoom,
+	}
+	if err := db.Create(msg).Error; err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+
+	domainSvc, err := service.NewDomainService(
+		repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db),
+		nil, repository.NewDomainCasbinAdapter(db),
+	)
+	if err != nil {
+		t.Fatalf("new domain service: %v", err)
+	}
+	roomSvc := service.NewRoomService(repository.NewRoomRepository(db))
+	msgSvc := service.NewMessageService(repository.NewMessageRepository(db), repository.NewRoomRepository(db), domainSvc, nil)
+	msgSvc.SetRoomReadCursorRepo(repository.NewRoomReadCursorRepository(db))
+	h := handler.NewMessageHandler(msgSvc, nil, roomSvc, domainSvc)
+
+	r := gin.New()
+	protected := r.Group("/message")
+	// 由 user_uuid 头决定身份，模拟 JWTAuth 注入 claims 的效果。
+	protected.Use(func(c *gin.Context) {
+		user := c.GetHeader("X-Test-User")
+		if user == "" {
+			pkg.Fail(c, pkg.TOKEN_NOT_EXIST, "not authenticated")
+			c.Abort()
+			return
+		}
+		c.Set("username", user)
+		c.Set("user_uuid", user)
+		c.Set("role", "user")
+		c.Set("domain_uuid", domain.UUID)
+		c.Next()
+	})
+	RegisterProtected(protected, h)
+
+	return &unreadTestEnv{engine: r, db: db, domain: domain, room: room, msgUUID: msg.UUID, userUUID: "member-1"}
+}
+
+func (e *unreadTestEnv) post(t *testing.T, user, path string, payload map[string]string) map[string]interface{} {
+	t.Helper()
+	resp, _ := e.postWithStatus(t, user, path, payload)
+	return resp
+}
+
+// postWithStatus 同时返回 HTTP 状态码，供断言「已注册且返回 200」。
+func (e *unreadTestEnv) postWithStatus(t *testing.T, user, path string, payload map[string]string) (map[string]interface{}, int) {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if user != "" {
+		req.Header.Set("X-Test-User", user)
+	}
+	w := httptest.NewRecorder()
+	e.engine.ServeHTTP(w, req)
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response (status %d, body %s): %v", w.Code, w.Body.String(), err)
+	}
+	return resp, w.Code
+}
+
+// TestUnreadRoutesRequireAuth 断言两条新路由都走鉴权：无身份时不得成功。
+func TestUnreadRoutesRequireAuth(t *testing.T) {
+	env := newUnreadTestEnv(t)
+	for _, tt := range []struct {
+		name    string
+		path    string
+		payload map[string]string
+	}{
+		{"mark-read", "/message/messages/mark-read", map[string]string{"room_uuid": env.room.UUID, "message_uuid": env.msgUUID}},
+		{"unread", "/message/messages/unread", map[string]string{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := env.post(t, "", tt.path, tt.payload)
+			if code := messageResponseCode(resp); code == 0 {
+				t.Fatalf("%s must reject unauthenticated request, got code 0", tt.name)
+			}
+		})
+	}
+}
+
+// TestMarkReadValidatesAndForwards 覆盖 mark-read 的三重校验与成功转发。
+func TestMarkReadValidatesAndForwards(t *testing.T) {
+	env := newUnreadTestEnv(t)
+	const path = "/message/messages/mark-read"
+
+	t.Run("empty room_uuid rejected", func(t *testing.T) {
+		resp := env.post(t, env.userUUID, path, map[string]string{"room_uuid": "", "message_uuid": env.msgUUID})
+		if code := messageResponseCode(resp); code != int(pkg.INVALID_PARAMS) {
+			t.Fatalf("code = %d, want INVALID_PARAMS(%d): %s", code, pkg.INVALID_PARAMS, resp["msg"])
+		}
+	})
+
+	t.Run("missing message_uuid rejected", func(t *testing.T) {
+		resp := env.post(t, env.userUUID, path, map[string]string{"room_uuid": env.room.UUID})
+		if code := messageResponseCode(resp); code != int(pkg.INVALID_PARAMS) {
+			t.Fatalf("code = %d, want INVALID_PARAMS(%d): %s", code, pkg.INVALID_PARAMS, resp["msg"])
+		}
+	})
+
+	t.Run("unknown room rejected", func(t *testing.T) {
+		resp := env.post(t, env.userUUID, path, map[string]string{"room_uuid": "no-such-room", "message_uuid": env.msgUUID})
+		if code := messageResponseCode(resp); code != int(pkg.NOT_FOUND) {
+			t.Fatalf("code = %d, want NOT_FOUND(%d): %s", code, pkg.NOT_FOUND, resp["msg"])
+		}
+	})
+
+	t.Run("missing PermMessageRead rejected", func(t *testing.T) {
+		resp := env.post(t, "noread-1", path, map[string]string{"room_uuid": env.room.UUID, "message_uuid": env.msgUUID})
+		if code := messageResponseCode(resp); code != int(pkg.FORBIDDEN) {
+			t.Fatalf("code = %d, want FORBIDDEN(%d): %s", code, pkg.FORBIDDEN, resp["msg"])
+		}
+	})
+
+	t.Run("success writes cursor", func(t *testing.T) {
+		resp, status := env.postWithStatus(t, env.userUUID, path, map[string]string{"room_uuid": env.room.UUID, "message_uuid": env.msgUUID})
+		if status != http.StatusOK {
+			t.Fatalf("HTTP status = %d, want 200", status)
+		}
+		if code := messageResponseCode(resp); code != 0 {
+			t.Fatalf("code = %d, want 0: %s", code, resp["msg"])
+		}
+		var rows []model.RoomReadCursor
+		if err := env.db.Where("user_uuid = ? AND room_uuid = ?", env.userUUID, env.room.UUID).Find(&rows).Error; err != nil {
+			t.Fatalf("query cursors: %v", err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("cursor rows = %d, want 1", len(rows))
+		}
+		if rows[0].LastReadMessageUUID != env.msgUUID {
+			t.Fatalf("last_read_message_uuid = %q, want %q", rows[0].LastReadMessageUUID, env.msgUUID)
+		}
+	})
+}
+
+// TestUnreadReturnsCursorItems 断言 unread 返回 {items:[{room_uuid,last_read_message_uuid,last_read_at}]}。
+func TestUnreadReturnsCursorItems(t *testing.T) {
+	env := newUnreadTestEnv(t)
+	const path = "/message/messages/unread"
+
+	// 未上报过已读时返回空数组（而非 null），且 HTTP 200。
+	resp, status := env.postWithStatus(t, env.userUUID, path, map[string]string{})
+	if status != http.StatusOK {
+		t.Fatalf("HTTP status = %d, want 200", status)
+	}
+	if code := messageResponseCode(resp); code != 0 {
+		t.Fatalf("code = %d, want 0: %s", code, resp["msg"])
+	}
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("data is not an object: %#v", resp["data"])
+	}
+	items, ok := data["items"].([]interface{})
+	if !ok {
+		t.Fatalf("data.items is not an array: %#v", data["items"])
+	}
+	if len(items) != 0 {
+		t.Fatalf("items = %d, want 0 before any mark-read", len(items))
+	}
+
+	// 标记已读后再查：字段形状与取值正确。
+	markResp := env.post(t, env.userUUID, "/message/messages/mark-read",
+		map[string]string{"room_uuid": env.room.UUID, "message_uuid": env.msgUUID})
+	if code := messageResponseCode(markResp); code != 0 {
+		t.Fatalf("mark-read code = %d, want 0: %s", code, markResp["msg"])
+	}
+
+	resp = env.post(t, env.userUUID, path, map[string]string{})
+	if code := messageResponseCode(resp); code != 0 {
+		t.Fatalf("unread code = %d, want 0: %s", code, resp["msg"])
+	}
+	data, _ = resp["data"].(map[string]interface{})
+	items, _ = data["items"].([]interface{})
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	item, ok := items[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("item is not an object: %#v", items[0])
+	}
+	for _, key := range []string{"room_uuid", "last_read_message_uuid", "last_read_at"} {
+		if _, exists := item[key]; !exists {
+			t.Fatalf("item missing key %q: %#v", key, item)
+		}
+	}
+	if item["room_uuid"] != env.room.UUID {
+		t.Fatalf("room_uuid = %v, want %v", item["room_uuid"], env.room.UUID)
+	}
+	if item["last_read_message_uuid"] != env.msgUUID {
+		t.Fatalf("last_read_message_uuid = %v, want %v", item["last_read_message_uuid"], env.msgUUID)
+	}
+	if item["last_read_at"] == nil || item["last_read_at"] == "" {
+		t.Fatalf("last_read_at is empty: %#v", item["last_read_at"])
+	}
+	// 响应只暴露最小字段，不泄露 user_uuid / id。
+	if _, leaked := item["user_uuid"]; leaked {
+		t.Fatalf("unread item must not expose user_uuid: %#v", item)
+	}
+	if _, leaked := item["id"]; leaked {
+		t.Fatalf("unread item must not expose id: %#v", item)
+	}
 }
