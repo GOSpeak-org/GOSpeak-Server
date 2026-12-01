@@ -1828,3 +1828,102 @@ func TestMarkRoomRead_RejectsEmptyMessageUUID(t *testing.T) {
 		t.Fatalf("cursor rows = %d, want 0 (empty uuid must not be written)", n)
 	}
 }
+
+// ─── R3-1（t40）：/messages/unread 必须返回真实未读数 ───
+
+// TestListUnreadCursors_IncludesRealUnreadCount 断言 unread_count 反映「游标之后、
+// 非本人发送、未删除」的消息条数——这是修复「只减不增」的关键。
+func TestListUnreadCursors_IncludesRealUnreadCount(t *testing.T) {
+	svc, db, roomUUID, msgUUID := setupMarkRoomReadTest(t)
+
+	// 把游标推进到种子消息（msgUUID）。
+	if err := svc.MarkRoomRead("user-1", roomUUID, msgUUID); err != nil {
+		t.Fatalf("MarkRoomRead: %v", err)
+	}
+
+	// 游标之后新增 3 条他人消息 + 1 条本人消息（本人不计入未读）。
+	// 基准时间取游标消息的 created_at 之后，确保它们确实「在游标之后」。
+	var cursorMsg model.Message
+	if err := db.Where("uuid = ?", msgUUID).First(&cursorMsg).Error; err != nil {
+		t.Fatalf("load cursor message: %v", err)
+	}
+	base := cursorMsg.CreatedAt.Add(time.Second)
+	seed := func(uuid, author string, at time.Time) {
+		t.Helper()
+		if err := db.Create(&model.Message{
+			UUID: uuid, RoomUUID: roomUUID, AuthorID: author, AuthorUUID: author,
+			Content: "c", ConversationType: model.ConversationTypeRoom, CreatedAt: at,
+		}).Error; err != nil {
+			t.Fatalf("seed %s: %v", uuid, err)
+		}
+	}
+	seed("unread-1", "other-a", base.Add(time.Minute))
+	seed("unread-2", "other-b", base.Add(2*time.Minute))
+	seed("unread-3", "other-a", base.Add(3*time.Minute))
+	seed("mine-1", "user-1", base.Add(4*time.Minute)) // 本人发送，不计未读
+
+	rows, err := svc.ListUnreadCursors("user-1")
+	if err != nil {
+		t.Fatalf("ListUnreadCursors: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if rows[0].UnreadCount != 3 {
+		t.Fatalf("unread_count = %d, want 3 (exclude own message)", rows[0].UnreadCount)
+	}
+}
+
+// TestListUnreadCursors_ZeroWhenNoNewMessages 断言无新消息时未读数为 0。
+func TestListUnreadCursors_ZeroWhenNoNewMessages(t *testing.T) {
+	svc, _, roomUUID, msgUUID := setupMarkRoomReadTest(t)
+
+	if err := svc.MarkRoomRead("user-1", roomUUID, msgUUID); err != nil {
+		t.Fatalf("MarkRoomRead: %v", err)
+	}
+
+	rows, err := svc.ListUnreadCursors("user-1")
+	if err != nil {
+		t.Fatalf("ListUnreadCursors: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if rows[0].UnreadCount != 0 {
+		t.Fatalf("unread_count = %d, want 0", rows[0].UnreadCount)
+	}
+}
+
+// TestListUnreadCursors_ExcludesDeletedMessages 断言软删除消息不计入未读。
+func TestListUnreadCursors_ExcludesDeletedMessages(t *testing.T) {
+	svc, db, roomUUID, msgUUID := setupMarkRoomReadTest(t)
+
+	if err := svc.MarkRoomRead("user-1", roomUUID, msgUUID); err != nil {
+		t.Fatalf("MarkRoomRead: %v", err)
+	}
+	var cursorMsg model.Message
+	if err := db.Where("uuid = ?", msgUUID).First(&cursorMsg).Error; err != nil {
+		t.Fatalf("load cursor message: %v", err)
+	}
+	base := cursorMsg.CreatedAt.Add(time.Second)
+	for i, uuid := range []string{"del-1", "alive-1"} {
+		if err := db.Create(&model.Message{
+			UUID: uuid, RoomUUID: roomUUID, AuthorID: "other", AuthorUUID: "other",
+			Content: "c", ConversationType: model.ConversationTypeRoom,
+			CreatedAt: base.Add(time.Duration(i+1) * time.Minute),
+		}).Error; err != nil {
+			t.Fatalf("seed %s: %v", uuid, err)
+		}
+	}
+	if err := svc.msgRepo.SoftDelete("del-1"); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+
+	rows, err := svc.ListUnreadCursors("user-1")
+	if err != nil {
+		t.Fatalf("ListUnreadCursors: %v", err)
+	}
+	if len(rows) != 1 || rows[0].UnreadCount != 1 {
+		t.Fatalf("rows = %+v, want 1 row with unread_count 1 (deleted excluded)", rows)
+	}
+}

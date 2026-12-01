@@ -358,10 +358,26 @@ func (s *MessageService) requireMessageInRoom(roomUUID, messageUUID string) erro
 	return nil
 }
 
-// ListUnreadCursors 返回某用户在各房间的已读游标，供客户端计算未读并跨端对齐。
+// UnreadCursor 是「游标 + 该房间真实未读数」的组合（R3-1）。
+type UnreadCursor struct {
+	model.RoomReadCursor
+	// UnreadCount 是该用户在该房间、created_at > 游标水位、非本人发送、
+	// 未删除的消息条数。客户端直接用这个值覆盖本地计数，避免「只减不增」。
+	UnreadCount int64
+}
+
+// ListUnreadCursors 返回某用户在各房间的已读游标**及其真实未读数**，供客户端
+// 跨端对齐未读。
+//
+// 为什么必须带未读数（R3-1）：只回游标时，客户端只能「有游标就清零本地计数」，
+// 于是每次重连都会把断线期间累积的真实未读抹成 0（从「只增不减」反向变成
+// 「只减不增」）。带上服务端算好的 unread_count 后，客户端可用真实值覆盖。
+//
+// 性能：未读数走 CountUnreadByRoom 的单条 CASE 聚合查询，不是按房间逐个 COUNT
+// （避免 N+1）。游标行数天然是「用户 × 房间」级别，通常几十行以内。
 //
 // 只做参数校验与转发；未命中返回空切片而非错误。
-func (s *MessageService) ListUnreadCursors(userUUID string) ([]model.RoomReadCursor, error) {
+func (s *MessageService) ListUnreadCursors(userUUID string) ([]UnreadCursor, error) {
 	if strings.TrimSpace(userUUID) == "" {
 		return nil, pkg.NewAppError(pkg.TOKEN_WRONG, "user_uuid is required")
 	}
@@ -372,10 +388,42 @@ func (s *MessageService) ListUnreadCursors(userUUID string) ([]model.RoomReadCur
 	if err != nil {
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
-	if rows == nil {
-		rows = []model.RoomReadCursor{}
+	out := make([]UnreadCursor, len(rows))
+	if len(rows) == 0 {
+		return out, nil
 	}
-	return rows, nil
+
+	// 组装「房间 → 游标时间水位」，一次聚合查询算出全部房间的未读数。
+	//
+	// 水位取**游标指向那条消息的 created_at**，而不是 LastReadAt（上报时刻）：
+	// LastReadAt 是「什么时候上报的」，与「读到哪条消息」不是一回事——用上报时刻
+	// 会把「上报之后、但消息时间在游标之前」的消息误判为未读，也会因客户端时钟
+	// 与服务端时钟差异产生抖动。消息不存在（已被硬删）时退化为 LastReadAt。
+	watermarks := make(map[string]time.Time, len(rows))
+	for _, row := range rows {
+		watermark := row.LastReadAt
+		if row.LastReadMessageUUID != "" && s.msgRepo != nil {
+			if msg, mErr := s.msgRepo.GetByUUID(row.LastReadMessageUUID); mErr == nil && msg != nil {
+				watermark = msg.CreatedAt
+			}
+		}
+		watermarks[row.RoomUUID] = watermark
+	}
+	counts := map[string]int64{}
+	if s.msgRepo != nil {
+		got, cErr := s.msgRepo.CountUnreadByRoom(userUUID, watermarks)
+		if cErr != nil {
+			// 计数失败不阻断游标同步：退化为 0 由客户端保留本地值，
+			// 比整个接口报错让客户端拿不到任何游标更好。
+			counts = map[string]int64{}
+		} else {
+			counts = got
+		}
+	}
+	for i, row := range rows {
+		out[i] = UnreadCursor{RoomReadCursor: row, UnreadCount: counts[row.RoomUUID]}
+	}
+	return out, nil
 }
 
 // Edit updates a message's content, broadcasts the change, then enqueues async mutate.

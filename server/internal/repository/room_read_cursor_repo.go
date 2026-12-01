@@ -26,19 +26,26 @@ var roomReadCursorConflictColumns = []clause.Column{
 	{Name: "room_uuid"},
 }
 
-// roomReadCursorUpdateColumns 是冲突时要覆盖的列：游标推进到最新消息，
-// 并刷新 updated_at。created_at 与 id 保持首次写入的值。
-var roomReadCursorUpdateColumns = []string{
-	"last_read_message_uuid",
-	"last_read_at",
-	"updated_at",
-}
-
-// Upsert 幂等推进未读游标：单条 INSERT ... ON CONFLICT (user_uuid, room_uuid) DO UPDATE。
+// Upsert 幂等且**单调**地推进未读游标：单条 INSERT ... ON CONFLICT DO UPDATE。
 //
 // 明确不用「先删后插」：并发标记同一 (user, room) 已读时，两个事务可能都先删除
 // （互相不可见）再同时插入，第二个事务会撞 idx_room_read_cursor_user_room 唯一索引
 // 直接报错（同 mute_repo 的历史教训）。单语句 upsert 由数据库保证原子性。
+//
+// **单调性（R3-2）**：多端乱序上报时，较旧的游标不得把较新的覆盖回去——否则设备 A
+// 已读到 m10、设备 B 迟到的 m5 上报会让 A 的未读重新变成未读。因此冲突时用 CASE 做
+// 条件覆盖：仅当本次 last_read_at >= 已存 last_read_at 才更新游标字段；updated_at
+// 恒刷新（它表示「该行最近被写过」，与游标新旧无关）。
+//
+// 同刻取舍：用 `>=` 而非 `>`，即 last_read_at 相同时后写生效。同一时刻的不同
+// message_uuid 无法比较先后，让后写覆盖可避免游标卡在第一条；这也与「同一
+// (user, room) 连续上报只保留一行」的幂等语义一致。
+//
+// 方言差异：PostgreSQL/SQLite 用 `excluded` 伪表引用待插入行；MySQL 的
+// ON DUPLICATE KEY UPDATE **不支持 excluded**（用它会直接语法报错），需改用
+// VALUES(col)。GORM 的 mysql dialector 只在 assignment.Value 是
+// clause.Column{Table:"excluded"} 时才自动转成 VALUES(col)，而本方法需要 CASE
+// 表达式（gorm.Expr 会被原样输出），故这里按方言选择引用前缀。
 func (r *RoomReadCursorRepository) Upsert(userUUID, roomUUID, messageUUID string, at time.Time) error {
 	if at.IsZero() {
 		at = time.Now()
@@ -53,9 +60,27 @@ func (r *RoomReadCursorRepository) Upsert(userUUID, roomUUID, messageUUID string
 		LastReadMessageUUID: messageUUID,
 		LastReadAt:          at,
 	}
+	// newRef/newRefClose 是「待插入行」在该方言下的引用形式：
+	// postgres/sqlite 为 excluded.<col>；mysql 为 VALUES(<col>)。
+	newRef, newRefClose := "excluded.", ""
+	if dbDialect(r.db) == "mysql" {
+		newRef, newRefClose = "VALUES(", ")"
+	}
+	ref := func(col string) string { return newRef + col + newRefClose }
+	cond := ref("last_read_at") + " >= room_read_cursors.last_read_at"
+	updates := clause.Assignments(map[string]interface{}{
+		"last_read_message_uuid": gorm.Expr(
+			"CASE WHEN " + cond + " THEN " + ref("last_read_message_uuid") +
+				" ELSE room_read_cursors.last_read_message_uuid END"),
+		"last_read_at": gorm.Expr(
+			"CASE WHEN " + cond + " THEN " + ref("last_read_at") +
+				" ELSE room_read_cursors.last_read_at END"),
+		// updated_at 恒刷新：记录「该行最近被写过」，不参与单调性判断。
+		"updated_at": gorm.Expr("CURRENT_TIMESTAMP"),
+	})
 	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   roomReadCursorConflictColumns,
-		DoUpdates: clause.AssignmentColumns(roomReadCursorUpdateColumns),
+		DoUpdates: updates,
 	}).Create(&row).Error
 }
 
