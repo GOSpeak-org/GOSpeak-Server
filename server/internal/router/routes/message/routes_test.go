@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"GOSpeak/internal/handler"
 	"GOSpeak/internal/middleware"
@@ -38,6 +39,7 @@ func TestRegisterProtectedMessageRoutes(t *testing.T) {
 		"/message/messages/list",
 		"/message/messages/search",
 		"/message/messages/react",
+		"/message/messages/since",
 		"/message/messages/mark-read",
 		"/message/messages/unread",
 	} {
@@ -448,5 +450,108 @@ func TestUnreadReturnsCursorItems(t *testing.T) {
 	}
 	if _, leaked := item["id"]; leaked {
 		t.Fatalf("unread item must not expose id: %#v", item)
+	}
+}
+
+// ─── 时间游标增量拉取 /messages/since（P3-4 / P3-6）───
+//
+// 以下断言原本在 P3-4 实施期用一次性临时文件验证后即删除，现固化为永久
+// 回归测试，钉死 since 的鉴权、权限与参数边界。
+
+// TestSinceRouteRequiresAuth 断言 /messages/since 走鉴权：无身份不得返回 code 0。
+func TestSinceRouteRequiresAuth(t *testing.T) {
+	env := newUnreadTestEnv(t)
+
+	resp, status := env.postWithStatus(t, "", "/message/messages/since", map[string]string{
+		"room_uuid": env.room.UUID,
+		"since":     time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+	})
+	if code := messageResponseCode(resp); code == 0 {
+		t.Fatalf("since must reject unauthenticated request, got code 0 (HTTP %d)", status)
+	}
+}
+
+// TestSinceRouteRequiresMessageReadPermission 断言缺 PermMessageRead 时返回 FORBIDDEN。
+func TestSinceRouteRequiresMessageReadPermission(t *testing.T) {
+	env := newUnreadTestEnv(t)
+
+	resp, status := env.postWithStatus(t, "noread-1", "/message/messages/since", map[string]string{
+		"room_uuid": env.room.UUID,
+		"since":     time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+	})
+	if code := messageResponseCode(resp); code != int(pkg.FORBIDDEN) {
+		t.Fatalf("code = %d, want FORBIDDEN(%d): %s (HTTP %d)", code, pkg.FORBIDDEN, resp["msg"], status)
+	}
+}
+
+// TestSinceRouteSuccessShape 断言合法请求返回 HTTP 200 + code 0，且 data 含
+// items 与 has_more 两个键（客户端增量补拉的契约形状）。
+func TestSinceRouteSuccessShape(t *testing.T) {
+	env := newUnreadTestEnv(t)
+
+	resp, status := env.postWithStatus(t, env.userUUID, "/message/messages/since", map[string]string{
+		"room_uuid": env.room.UUID,
+		"since":     time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+	})
+	if status != http.StatusOK {
+		t.Fatalf("HTTP status = %d, want 200: %s", status, resp["msg"])
+	}
+	if code := messageResponseCode(resp); code != 0 {
+		t.Fatalf("code = %d, want 0: %s", code, resp["msg"])
+	}
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("data is not an object: %#v", resp["data"])
+	}
+	for _, key := range []string{"items", "has_more"} {
+		if _, exists := data[key]; !exists {
+			t.Fatalf("data missing key %q: %#v", key, data)
+		}
+	}
+	items, ok := data["items"].([]interface{})
+	if !ok {
+		t.Fatalf("data.items is not an array: %#v", data["items"])
+	}
+	// 种子消息（env.msgUUID）落在 since 之后，必须被拉到。
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1 (seeded message after since)", len(items))
+	}
+	item, ok := items[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("item is not an object: %#v", items[0])
+	}
+	if item["uuid"] != env.msgUUID {
+		t.Fatalf("item.uuid = %v, want %v", item["uuid"], env.msgUUID)
+	}
+	if hasMore, ok := data["has_more"].(bool); !ok || hasMore {
+		t.Fatalf("data.has_more = %#v, want false", data["has_more"])
+	}
+}
+
+// TestSinceRouteValidatesParams 断言空 room_uuid 与非法 since 均返回 INVALID_PARAMS。
+func TestSinceRouteValidatesParams(t *testing.T) {
+	env := newUnreadTestEnv(t)
+	const sincePath = "/message/messages/since"
+	validSince := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+
+	for _, tt := range []struct {
+		name    string
+		payload map[string]string
+	}{
+		{name: "empty room_uuid", payload: map[string]string{"room_uuid": "", "since": validSince}},
+		{name: "missing since", payload: map[string]string{"room_uuid": env.room.UUID}},
+		{name: "invalid since", payload: map[string]string{"room_uuid": env.room.UUID, "since": "not-a-time"}},
+		{name: "future since", payload: map[string]string{
+			"room_uuid": env.room.UUID,
+			"since":     time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, status := env.postWithStatus(t, env.userUUID, sincePath, tt.payload)
+			if code := messageResponseCode(resp); code != int(pkg.INVALID_PARAMS) {
+				t.Fatalf("code = %d, want INVALID_PARAMS(%d): %s (HTTP %d)",
+					code, pkg.INVALID_PARAMS, resp["msg"], status)
+			}
+		})
 	}
 }
