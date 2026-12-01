@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"time"
+
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
@@ -169,4 +171,82 @@ func (h *MessageHandler) React(c *gin.Context) {
 		return
 	}
 	pkg.Success(c, nil)
+}
+
+// unreadCursorItem 是 /messages/unread 的单项响应形状。
+// 只暴露跨端未读计算所需的最小字段，不泄露 user_uuid / id 等内部标识。
+type unreadCursorItem struct {
+	RoomUUID            string    `json:"room_uuid"`
+	LastReadMessageUUID string    `json:"last_read_message_uuid"`
+	LastReadAt          time.Time `json:"last_read_at"`
+}
+
+// MarkRead 推进「用户 × 房间」已读游标。
+// @Summary      标记房间已读
+// @Description  上报某房间已读到的最新消息，服务端幂等覆盖该用户在该房间的游标
+// @Tags         消息
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      object{room_uuid=string,message_uuid=string}  true  "已读参数"
+// @Success      200      {object}  pkg.Response
+// @Router       /room/messages/mark-read [post]
+func (h *MessageHandler) MarkRead(c *gin.Context) {
+	var req struct {
+		RoomUUID    string `json:"room_uuid" binding:"required"`
+		MessageUUID string `json:"message_uuid" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.RoomUUID == "" {
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
+		return
+	}
+	userUUID := currentUserUUID(c)
+	if userUUID == "" {
+		pkg.Fail(c, pkg.INVALID_PARAMS, "not authenticated")
+		return
+	}
+	room, ok := h.roomOf(c, req.RoomUUID)
+	if !ok {
+		return
+	}
+	if !domainPermissionGranted(c, room.DomainUUID, permcode.PermMessageRead, h.domainSvc, h.permSvc) {
+		pkg.Fail(c, pkg.FORBIDDEN, "insufficient domain message permission")
+		return
+	}
+	if err := h.msgSvc.MarkRoomRead(userUUID, req.RoomUUID, req.MessageUUID); err != nil {
+		pkg.HandleError(c, err)
+		return
+	}
+	pkg.Success(c, nil)
+}
+
+// Unread 返回当前用户在各房间的已读游标，供客户端跨端对齐未读。
+// @Summary      未读游标列表
+// @Description  返回当前用户在各房间的已读游标（room_uuid / last_read_message_uuid / last_read_at）
+// @Tags         消息
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200      {object}  pkg.Response
+// @Router       /room/messages/unread [post]
+func (h *MessageHandler) Unread(c *gin.Context) {
+	userUUID := currentUserUUID(c)
+	if userUUID == "" {
+		pkg.Fail(c, pkg.INVALID_PARAMS, "not authenticated")
+		return
+	}
+	rows, err := h.msgSvc.ListUnreadCursors(userUUID)
+	if err != nil {
+		pkg.HandleError(c, err)
+		return
+	}
+	items := make([]unreadCursorItem, len(rows))
+	for i, row := range rows {
+		items[i] = unreadCursorItem{
+			RoomUUID:            row.RoomUUID,
+			LastReadMessageUUID: row.LastReadMessageUUID,
+			LastReadAt:          row.LastReadAt,
+		}
+	}
+	pkg.Success(c, gin.H{"items": items})
 }
