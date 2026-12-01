@@ -40,6 +40,32 @@ func (r *MessageRepository) GetByUUID(uuid string) (*model.Message, error) {
 	return &m, err
 }
 
+// GetByRoomAndNonce 按 (room_uuid, client_nonce) 查一条已落库消息，用于
+// 发送幂等：客户端 ACK 丢失后重试时复用同一个 client_nonce，服务端据此判定
+// 「这条已经发过了」，直接返回原消息而不是再插一条（Review Focus 2）。
+//
+// 索引说明：`idx_msg_client_nonce` 是**单列**索引（model/message.go），
+// 查 (room_uuid, client_nonce) 会走 client_nonce 索引再回表过滤 room_uuid。
+// 非空 nonce 的选择性足够（一个 nonce 基本只对应一条消息），不必为此加复合索引。
+//
+// 未命中返回 gorm.ErrRecordNotFound，由调用方判断是「首次发送」。
+//
+// 软删语义：这里**不加 Unscoped**，走 GORM 默认的 deleted_at IS NULL 过滤。
+// 因此已软删的消息查不到 → 重试会重新插入一条，这是**正确**行为
+// （用户重试一条已被删除的消息，本就该重新发一条）。请勿为「让查重命中」
+// 而改成 Unscoped，那会把重试变成「返回一条已删除的消息」。
+func (r *MessageRepository) GetByRoomAndNonce(roomUUID, clientNonce string) (*model.Message, error) {
+	var m model.Message
+	err := r.db.
+		Where("room_uuid = ? AND client_nonce = ?", roomUUID, clientNonce).
+		Order("created_at ASC").
+		First(&m).Error
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
 func (r *MessageRepository) UpdateContent(uuid, content string, editedAt time.Time) error {
 	return r.db.Model(&model.Message{}).Where("uuid = ?", uuid).
 		Updates(map[string]interface{}{"content": content, "edited_at": editedAt}).Error

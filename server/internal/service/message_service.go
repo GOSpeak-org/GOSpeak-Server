@@ -144,6 +144,45 @@ func (s *MessageService) SetEventBus(b MessageEventBus) {
 // enrichAuthorDTO fills a single DTO's author display fields in place, so
 // live broadcasts (message:created / message:updated) match the enriched
 // history payloads.
+// dtoFromPersisted 把一条已落库的消息组装成 wire DTO，供「幂等查重命中」分支返回。
+//
+// 刻意复用同一份组装逻辑（而不是在 Send 里手写第二份 DTO 构造），保证命中分支
+// 与正常广播分支的字段完全一致：
+//   - **必须调 enrichAuthorDTO**（等价于广播路径 :231 的调用）。否则重试返回的
+//     DTO 里 author_name / author_avatar 为空，前端按 client_nonce 幂等替换本地
+//     乐观项后会渲染成 "?" 头像和空昵称。
+//   - **Mentions 取已落库那份**（ListMentions）而不是本次入参：重试请求的
+//     mentions 可能与首次不同（前端多传/少传），DTO 必须反映**真实落库**的
+//     提及关系，否则 UI 高亮与实际数据不一致。
+//   - ClientNonce 原值返回：前端靠它把乐观项与服务端消息对上（R3-3）。
+func (s *MessageService) dtoFromPersisted(m *model.Message) *MessageDTO {
+	if m == nil {
+		return nil
+	}
+	dto := &MessageDTO{
+		UUID:        m.UUID,
+		RoomUUID:    m.RoomUUID,
+		AuthorID:    m.AuthorID,
+		AuthorUUID:  m.AuthorUUID,
+		Content:     m.Content,
+		ReplyTo:     m.ReplyTo,
+		EditedAt:    m.EditedAt,
+		Deleted:     m.DeletedAt.Valid,
+		CreatedAt:   m.CreatedAt,
+		ClientNonce: m.ClientNonce,
+	}
+	// 已落库的提及关系（非本次入参）。
+	if rows, err := s.msgRepo.ListMentions([]string{m.UUID}); err == nil && len(rows) > 0 {
+		userIDs := make([]string, 0, len(rows))
+		for _, row := range rows {
+			userIDs = append(userIDs, row.UserID)
+		}
+		dto.Mentions = userIDs
+	}
+	s.enrichAuthorDTO(dto)
+	return dto
+}
+
 func (s *MessageService) enrichAuthorDTO(dto *MessageDTO) {
 	if dto == nil {
 		return
@@ -212,6 +251,27 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 		if err != nil || parent.RoomUUID != roomUUID {
 			return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "invalid reply_to")
 		}
+	}
+
+	// 幂等查重（Review Focus 2）：客户端 ACK 丢失后点重试会复用同一个
+	// client_nonce，这里若命中就直接返回已落库的那条，不再插入第二条。
+	//
+	// **位置是刻意的**：必须在 room / 域权限 / reply_to 全部校验**之后**、
+	// now/uuid 生成**之前**。
+	//   - 插在前面 → 非法 room、无域权限、非法 reply_to 的请求也会走查重，
+	//     本该 403/400 的会变成 200 + 旧消息，鉴权被绕过；
+	//   - 插在后面 → uuid.New() 已生成，语义上应「先判是否重试，再决定要不要新 uuid」。
+	//
+	// **空 nonce 必须跳过**：messages.client_nonce 默认空串，存量数据大量为空。
+	// 若不跳过，WHERE client_nonce = '' 会让所有不带 nonce 的消息互相命中，
+	// 把完全无关的两条消息判成同一条。
+	if clientNonce != "" {
+		existing, findErr := s.msgRepo.GetByRoomAndNonce(roomUUID, clientNonce)
+		if findErr == nil && existing != nil {
+			return s.dtoFromPersisted(existing), nil
+		}
+		// 未命中（含 gorm.ErrRecordNotFound，以及已软删的消息——见仓储注释）
+		// 都按「首次发送」继续走下面的新建流程。
 	}
 
 	now := time.Now().UTC()

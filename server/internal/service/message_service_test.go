@@ -2094,3 +2094,171 @@ func TestListUnreadCursors_UnknownCountIsNilNotZero(t *testing.T) {
 		t.Fatalf("UnreadCount = %d, want nil (unknown must be distinguishable from authoritative 0)", *rows[0].UnreadCount)
 	}
 }
+
+// ─── 发送幂等：uuid + client_nonce 双键（Review Focus 2 / t46） ───
+
+// countMessages 统计 messages 表行数（绕过仓储，直接看落库事实）。
+func countMessages(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+	var n int64
+	if err := db.Model(&model.Message{}).Count(&n).Error; err != nil {
+		t.Fatalf("count messages: %v", err)
+	}
+	return n
+}
+
+// idempotencyEnv 构造发送幂等测试环境。
+//
+// 两个关键点：
+//   - 房间必须带 DomainUUID：否则 requireDomainMembership 直接 return nil，
+//     第 ⑥ 条「非成员不得重放 nonce」就测不出鉴权。
+//   - 必须注入 userRepo：否则 enrichAuthorDTO 静默跳过，第 ④ 条
+//     「命中分支带 author_name」会变成永远为空的假断言。
+func idempotencyEnv(t *testing.T) (*MessageService, *gorm.DB, string) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Message{}, &model.MessageReaction{}, &model.MessageMention{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	msgRepo := repository.NewMessageRepository(db)
+	roomRepo := newMemRoomRepo()
+	roomUUID := addDomainTextRoom(roomRepo, "idem-text-room", "domain-1")
+
+	svc := NewMessageService(msgRepo, roomRepo, fakeDomainChecker{members: map[string]bool{
+		"uuid-alice": true,
+	}}, &testUserRepo{users: map[string]*model.User{
+		"alice": {Name: "alice", DisplayName: "Alice"},
+	}})
+	return svc, db, roomUUID
+}
+
+// ① 同 nonce 两次 Send → 只 1 行，两次返回同 uuid。
+func TestMessageService_Send_SameNonceIsIdempotent(t *testing.T) {
+	svc, db, roomUUID := idempotencyEnv(t)
+	actor := testActorWithUUID("alice", "uuid-alice")
+
+	first, err := svc.Send(roomUUID, actor, "hello", "", "nonce-1", nil)
+	assertNoError(t, err)
+	if first == nil || first.UUID == "" {
+		t.Fatal("first send returned empty uuid")
+	}
+
+	second, err := svc.Send(roomUUID, actor, "hello", "", "nonce-1", nil)
+	assertNoError(t, err)
+	if second == nil {
+		t.Fatal("second send returned nil")
+	}
+
+	if first.UUID != second.UUID {
+		t.Fatalf("retry returned different uuid: first=%s second=%s (must be the same message)", first.UUID, second.UUID)
+	}
+	if n := countMessages(t, db); n != 1 {
+		t.Fatalf("messages rows = %d, want 1 (retry must not insert a second row)", n)
+	}
+}
+
+// ② 空 nonce 两次 Send → 2 行（空 nonce 不得互相命中）。
+//
+// 这是最大的坑：messages.client_nonce 默认空串，存量数据大量为空；
+// 若查重不显式跳过空 nonce，WHERE client_nonce = '' 会把所有无 nonce
+// 的消息判成同一条，第二条永远发不出去。
+func TestMessageService_Send_EmptyNonceDoesNotDedupe(t *testing.T) {
+	svc, db, roomUUID := idempotencyEnv(t)
+	actor := testActorWithUUID("alice", "uuid-alice")
+
+	if _, err := svc.Send(roomUUID, actor, "first", "", "", nil); err != nil {
+		t.Fatalf("first empty-nonce send: %v", err)
+	}
+	if _, err := svc.Send(roomUUID, actor, "second", "", "", nil); err != nil {
+		t.Fatalf("second empty-nonce send: %v", err)
+	}
+
+	if n := countMessages(t, db); n != 2 {
+		t.Fatalf("messages rows = %d, want 2 (empty nonce must never dedupe)", n)
+	}
+}
+
+// ③ 不同 nonce 同内容两次 → 2 行。
+func TestMessageService_Send_DifferentNonceSameContent(t *testing.T) {
+	svc, db, roomUUID := idempotencyEnv(t)
+	actor := testActorWithUUID("alice", "uuid-alice")
+
+	first, err := svc.Send(roomUUID, actor, "same content", "", "nonce-a", nil)
+	assertNoError(t, err)
+	second, err := svc.Send(roomUUID, actor, "same content", "", "nonce-b", nil)
+	assertNoError(t, err)
+
+	if first.UUID == second.UUID {
+		t.Fatal("different nonce must produce different messages")
+	}
+	if n := countMessages(t, db); n != 2 {
+		t.Fatalf("messages rows = %d, want 2", n)
+	}
+}
+
+// ④⑤ 命中分支：DTO 必须带 author_name，且返回 ClientNonce 原值。
+func TestMessageService_Send_RetryReturnsEnrichedDTO(t *testing.T) {
+	svc, _, roomUUID := idempotencyEnv(t)
+	actor := testActorWithUUID("alice", "uuid-alice")
+
+	if _, err := svc.Send(roomUUID, actor, "hello", "", "nonce-enrich", nil); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+
+	retry, err := svc.Send(roomUUID, actor, "hello", "", "nonce-enrich", nil)
+	assertNoError(t, err)
+
+	if retry.AuthorName == "" {
+		t.Fatal("retry DTO has empty AuthorName: hit branch must call enrichAuthorDTO")
+	}
+	if retry.ClientNonce != "nonce-enrich" {
+		t.Fatalf("retry DTO ClientNonce = %q, want nonce-enrich", retry.ClientNonce)
+	}
+}
+
+// ⑥ 无域权限 + 已存在 nonce → 仍返回 403（查重不得绕过鉴权）。
+//
+// 这条钉住查重的插入位置：若把查重挪到 requireDomainMembership 之前，
+// 非成员重放一个已知 nonce 就能拿到 200 + 旧消息，鉴权被绕过。
+func TestMessageService_Send_NonMemberCannotReplayNonce(t *testing.T) {
+	svc, db, roomUUID := idempotencyEnv(t)
+
+	alice := testActorWithUUID("alice", "uuid-alice")
+	if _, err := svc.Send(roomUUID, alice, "hello", "", "shared-nonce", nil); err != nil {
+		t.Fatalf("alice send: %v", err)
+	}
+
+	mallory := testActorWithUUID("mallory", "uuid-mallory")
+	_, err := svc.Send(roomUUID, mallory, "hello", "", "shared-nonce", nil)
+	assertErrorCode(t, err, pkg.FORBIDDEN)
+
+	if n := countMessages(t, db); n != 1 {
+		t.Fatalf("messages rows = %d, want 1 (rejected replay must not insert)", n)
+	}
+}
+
+// ⑦ 软删消息：查重 miss → 重新插入（正确行为，非 bug）。
+//
+// GetByRoomAndNonce 走 GORM 默认的 deleted_at IS NULL 过滤，因此已删消息
+// 查不到，重试会重新发一条。若后人为此加 Unscoped 让查重命中，重试就会
+// 返回一条已删除的消息——这条测试守住该语义。
+func TestMessageService_Send_SoftDeletedNonceIsResent(t *testing.T) {
+	svc, _, roomUUID := idempotencyEnv(t)
+	actor := testActorWithUUID("alice", "uuid-alice")
+
+	first, err := svc.Send(roomUUID, actor, "to be deleted", "", "nonce-del", nil)
+	assertNoError(t, err)
+	if err := svc.msgRepo.SoftDelete(first.UUID); err != nil {
+		t.Fatalf("soft delete: %v", err)
+	}
+
+	second, err := svc.Send(roomUUID, actor, "to be deleted", "", "nonce-del", nil)
+	assertNoError(t, err)
+
+	if second.UUID == first.UUID {
+		t.Fatal("soft-deleted message must not be returned by dedup; retry should create a new message")
+	}
+}
