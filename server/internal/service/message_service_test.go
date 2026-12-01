@@ -1673,3 +1673,149 @@ func TestMessageService_ListHistory_PlatformPasswordRoomAllowsCorrectPassword(t 
 		t.Fatalf("want nil, got %v", err)
 	}
 }
+
+// ─── F4（t30）：MarkRoomRead 的 message_uuid 归属校验 ───
+
+// setupMarkRoomReadTest 构造带真实 DB 的 MessageService + 未读游标仓储，
+// 返回 service、text 房间 UUID 与一个已落库的消息 UUID。
+func setupMarkRoomReadTest(t *testing.T) (*MessageService, *gorm.DB, string, string) {
+	t.Helper()
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open in-memory db: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := db.AutoMigrate(&model.Message{}, &model.RoomReadCursor{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	roomRepo := newMemRoomRepo()
+	var textUUID string
+	for uuid, r := range roomRepo.rooms {
+		if r.Type == model.RoomTypeText {
+			textUUID = uuid
+			break
+		}
+	}
+	if textUUID == "" {
+		t.Fatal("no text room seeded in memRoomRepo")
+	}
+
+	svc := NewMessageService(repository.NewMessageRepository(db), roomRepo, allowAllDomainMembers{}, nil)
+	svc.SetRoomReadCursorRepo(repository.NewRoomReadCursorRepository(db))
+
+	// 种一条归属 textUUID 的消息。
+	msgUUID := "msg-in-room"
+	if err := db.Create(&model.Message{
+		UUID: msgUUID, RoomUUID: textUUID, AuthorID: "author", AuthorUUID: "author-uuid",
+		Content: "hello", ConversationType: model.ConversationTypeRoom,
+	}).Error; err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+
+	return svc, db, textUUID, msgUUID
+}
+
+// TestMarkRoomRead_RejectsMissingMessage 断言不存在的 message_uuid 被拒绝，
+// 且不会落任何游标行（防脏值）。
+func TestMarkRoomRead_RejectsMissingMessage(t *testing.T) {
+	svc, db, roomUUID, _ := setupMarkRoomReadTest(t)
+
+	err := svc.MarkRoomRead("user-1", roomUUID, "no-such-message")
+	if err == nil {
+		t.Fatal("expected error for non-existent message_uuid")
+	}
+	appErr, ok := err.(*pkg.AppError)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *pkg.AppError", err, err)
+	}
+	if appErr.Code != pkg.INVALID_PARAMS {
+		t.Fatalf("code = %d, want INVALID_PARAMS(%d)", appErr.Code, pkg.INVALID_PARAMS)
+	}
+
+	var n int64
+	if err := db.Model(&model.RoomReadCursor{}).Count(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("cursor rows = %d, want 0 (dirty value must not be written)", n)
+	}
+}
+
+// TestMarkRoomRead_RejectsMessageFromOtherRoom 断言「消息存在但属于其它房间」被拒绝。
+func TestMarkRoomRead_RejectsMessageFromOtherRoom(t *testing.T) {
+	svc, db, roomUUID, _ := setupMarkRoomReadTest(t)
+
+	const otherRoom = "other-room-uuid"
+	if err := db.Create(&model.Message{
+		UUID: "msg-other-room", RoomUUID: otherRoom, AuthorID: "author", AuthorUUID: "author-uuid",
+		Content: "elsewhere", ConversationType: model.ConversationTypeRoom,
+	}).Error; err != nil {
+		t.Fatalf("seed other-room message: %v", err)
+	}
+
+	err := svc.MarkRoomRead("user-1", roomUUID, "msg-other-room")
+	if err == nil {
+		t.Fatal("expected error for message belonging to another room")
+	}
+	appErr, ok := err.(*pkg.AppError)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *pkg.AppError", err, err)
+	}
+	if appErr.Code != pkg.INVALID_PARAMS {
+		t.Fatalf("code = %d, want INVALID_PARAMS(%d)", appErr.Code, pkg.INVALID_PARAMS)
+	}
+
+	var n int64
+	if err := db.Model(&model.RoomReadCursor{}).Count(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("cursor rows = %d, want 0", n)
+	}
+}
+
+// TestMarkRoomRead_AcceptsValidMessage 断言合法消息被正常写入游标。
+func TestMarkRoomRead_AcceptsValidMessage(t *testing.T) {
+	svc, db, roomUUID, msgUUID := setupMarkRoomReadTest(t)
+
+	if err := svc.MarkRoomRead("user-1", roomUUID, msgUUID); err != nil {
+		t.Fatalf("MarkRoomRead valid message: %v", err)
+	}
+
+	var rows []model.RoomReadCursor
+	if err := db.Where("user_uuid = ? AND room_uuid = ?", "user-1", roomUUID).Find(&rows).Error; err != nil {
+		t.Fatalf("query cursor: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("cursor rows = %d, want 1", len(rows))
+	}
+	if rows[0].LastReadMessageUUID != msgUUID {
+		t.Fatalf("last_read_message_uuid = %q, want %q", rows[0].LastReadMessageUUID, msgUUID)
+	}
+}
+
+// TestMarkRoomRead_EmptyMessageUUIDSkipsOwnershipCheck 断言空 message_uuid
+// 表示「只标记房间已读」，跳过归属校验直接落库（游标值为空串）。
+func TestMarkRoomRead_EmptyMessageUUIDSkipsOwnershipCheck(t *testing.T) {
+	svc, db, roomUUID, _ := setupMarkRoomReadTest(t)
+
+	if err := svc.MarkRoomRead("user-1", roomUUID, ""); err != nil {
+		t.Fatalf("MarkRoomRead with empty message_uuid must succeed, got: %v", err)
+	}
+
+	var rows []model.RoomReadCursor
+	if err := db.Where("user_uuid = ? AND room_uuid = ?", "user-1", roomUUID).Find(&rows).Error; err != nil {
+		t.Fatalf("query cursor: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("cursor rows = %d, want 1", len(rows))
+	}
+	if rows[0].LastReadMessageUUID != "" {
+		t.Fatalf("last_read_message_uuid = %q, want empty", rows[0].LastReadMessageUUID)
+	}
+}

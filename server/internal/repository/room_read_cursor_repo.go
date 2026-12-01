@@ -43,13 +43,17 @@ func (r *RoomReadCursorRepository) Upsert(userUUID, roomUUID, messageUUID string
 	if at.IsZero() {
 		at = time.Now()
 	}
+	// 与同仓其它方法一致：走 repoTimeoutCtx 防止慢 DB 卡住 WS 读循环
+	// （本方法由 message:mark-read 的 HTTP 路径直接调用）。
+	ctx, cancel := repoTimeoutCtx()
+	defer cancel()
 	row := model.RoomReadCursor{
 		UserUUID:            userUUID,
 		RoomUUID:            roomUUID,
 		LastReadMessageUUID: messageUUID,
 		LastReadAt:          at,
 	}
-	return r.db.Clauses(clause.OnConflict{
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   roomReadCursorConflictColumns,
 		DoUpdates: clause.AssignmentColumns(roomReadCursorUpdateColumns),
 	}).Create(&row).Error

@@ -303,6 +303,15 @@ func (s *MessageService) persistMessageSync(msgUUID, roomUUID, authorID, authorU
 //
 // 只做参数校验与转发，写入幂等：同一 (user_uuid, room_uuid) 连续上报只保留一行，
 // last_read_message_uuid 覆盖为最新值。仓储未装配时返回 INTERNAL_ERROR。
+//
+// messageUUID 的两种语义：
+//   - 非空：必须校验该消息真实存在且归属 roomUUID —— 否则客户端可传任意 UUID
+//     把脏值写进游标，导致跨端未读计算错误（评审核 F4）。不满足返回 INVALID_PARAMS。
+//   - 空：表示「只标记房间已读、不指定具体消息」，跳过归属校验直接落库。
+//
+// 注意归属校验查的是 messages 表：若该消息已被软删除，GetByUUID 仍能取到
+// （GORM 默认带 deleted_at IS NULL 过滤，故软删消息会判为「不存在」而拒绝），
+// 这是可接受的保守行为——客户端不应把游标推进到一条已删除的消息上。
 func (s *MessageService) MarkRoomRead(userUUID, roomUUID, messageUUID string) error {
 	if strings.TrimSpace(userUUID) == "" {
 		return pkg.NewAppError(pkg.TOKEN_WRONG, "user_uuid is required")
@@ -310,14 +319,34 @@ func (s *MessageService) MarkRoomRead(userUUID, roomUUID, messageUUID string) er
 	if strings.TrimSpace(roomUUID) == "" {
 		return pkg.NewAppError(pkg.INVALID_PARAMS, "room_uuid is required")
 	}
-	if strings.TrimSpace(messageUUID) == "" {
-		return pkg.NewAppError(pkg.INVALID_PARAMS, "message_uuid is required")
-	}
 	if s.readCursorRepo == nil {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, "read cursor repository unavailable")
 	}
+	// 空 messageUUID = 只标记房间已读，跳过归属校验。
+	if strings.TrimSpace(messageUUID) != "" {
+		if err := s.requireMessageInRoom(roomUUID, messageUUID); err != nil {
+			return err
+		}
+	}
 	if err := s.readCursorRepo.Upsert(userUUID, roomUUID, messageUUID, time.Now().UTC()); err != nil {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+	}
+	return nil
+}
+
+// requireMessageInRoom 校验 messageUUID 对应消息存在且归属 roomUUID。
+// 消息不存在与「存在但属其它房间」统一返回 INVALID_PARAMS：不向调用方
+// 泄露「该 UUID 在别的房间存在」这一信息，同时都属客户端参数错误。
+func (s *MessageService) requireMessageInRoom(roomUUID, messageUUID string) error {
+	if s.msgRepo == nil {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "message repository unavailable")
+	}
+	msg, err := s.msgRepo.GetByUUID(messageUUID)
+	if err != nil || msg == nil {
+		return pkg.NewAppError(pkg.INVALID_PARAMS, "message not found in this room")
+	}
+	if msg.RoomUUID != roomUUID {
+		return pkg.NewAppError(pkg.INVALID_PARAMS, "message not found in this room")
 	}
 	return nil
 }
