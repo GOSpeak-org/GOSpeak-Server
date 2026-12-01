@@ -1,10 +1,28 @@
 package ws
 
 import (
-	"GOSpeak/internal/logger"
+	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
+	"time"
+
+	"GOSpeak/internal/logger"
 )
+
+// sendAllTimeout 是一次广播扇出的**总时限**。
+//
+// 广播路径必须整体有界：逐客户端入队本身是非阻塞的，但大房间（数千成员）
+// 逐个遍历仍可能因 GC 停顿、锁竞争累积到不可接受的长度，进而占住 bus 投递
+// worker。超过该时限后不再尝试剩余 targets，直接计入 dropped——宁可让部分
+// 成员这一帧丢失（客户端会通过增量补拉 ListSince 自愈），也不拖垮投递 worker。
+//
+// 取值 500ms：与客户端单条发送超时 sendQueueTimeout 同量级，且远小于
+// bus deliver worker 的可接受占用时长。
+//
+// 声明为 var 而非 const：测试需要把它压到 0 以确定性地触发「超时裁剪」分支，
+// 生产路径不修改它。
+var sendAllTimeout = 500 * time.Millisecond
 
 // Fanout 实现 Broadcaster 接口。
 // 房间名使用复合键（由 signal.roomKey 生成）以支持 Domain 命名空间隔离。
@@ -16,6 +34,11 @@ type Fanout struct {
 	// clientRooms 是反向索引：clientID -> 其加入的房间集合，
 	// Remove 只迭代该 client 实际加入的房间，避免 O(房间总数) 全表扫描。
 	clientRooms map[string]map[string]struct{}
+
+	// fanoutDropped 是**扇出级**丢弃计数：包含「客户端队列满」与
+	// 「超出 sendAll 总时限被裁剪」两类丢弃。客户端级 c.dropped 只统计前者，
+	// 这里补上后者，监控可据此判断大房间广播是否已在降级。
+	fanoutDropped uint64
 }
 
 // compile-time interface check
@@ -126,23 +149,48 @@ func (f *Fanout) BroadcastToNamespace(event string, data interface{}) {
 
 // sendAll 将 payload 序列化一次，再非阻塞投递到所有目标客户端的发送队列。
 //
-// 广播路径必须非阻塞：sendRaw 在队列满时会等待 500ms 发送超时，旧实现用
-// 无缓冲 jobs + 同步 wg.Wait 串行化这些等待（8 个 worker 把单客户端 500ms
-// 放大成 ceil(N/8)×500ms），大房间广播会因此长时间占用 bus 投递 worker，
-// 压满 deliverCh 后开始丢弃跨实例事件。这里改为「满即丢弃并计数」：
-// 慢客户端的积压由 writeCh 容量与 DroppedCount 指标暴露，不拖累其他成员。
-func (f *Fanout) sendAll(targets []*Client, payload interface{}) {
+// 广播路径必须整体非阻塞，且必须**有界**：
+//   - 逐客户端入队走 trySendRaw（select/default 非阻塞写 writeCh），队列满即丢弃；
+//   - 不再对慢客户端做同步 wg.Wait —— 旧实现用无缓冲 jobs + 同步等待把
+//     单客户端 500ms 发送超时放大成 ceil(N/8)×500ms，大房间广播会长时间占住
+//     bus 投递 worker，压满 deliverCh 后开始丢弃跨实例事件；
+//   - 整个扇出受 sendAllTimeout 约束：超时后剩余 targets 不再尝试，直接计入
+//     dropped（客户端可经 ListSince 增量补拉自愈）。
+//
+// 丢弃统一计入 fanoutDropped（扇出级），客户端级 dropped 仍由 Client 自己维护。
+// 返回本次丢弃条数，便于调用方或测试断言。
+func (f *Fanout) sendAll(targets []*Client, payload interface{}) uint64 {
 	if len(targets) == 0 {
-		return
+		return 0
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		logger.WithComponent("WS").Infof("[ws] broadcast marshal error: %v", err)
-		return
+		return 0
 	}
-	for _, c := range targets {
-		c.trySendRaw(data)
+
+	ctx, cancel := context.WithTimeout(context.Background(), sendAllTimeout)
+	defer cancel()
+
+	var dropped uint64
+	for i, c := range targets {
+		// 总时限裁剪：超时后剩余 targets 直接丢弃，不再逐条尝试。
+		if ctx.Err() != nil {
+			remaining := uint64(len(targets) - i)
+			dropped += remaining
+			atomic.AddUint64(&f.fanoutDropped, remaining)
+			logger.WithComponent("WS").Infof(
+				"[ws] broadcast deadline exceeded after %d/%d targets, dropped %d",
+				i, len(targets), remaining)
+			break
+		}
+		// 非阻塞入队：队列满 / 已关闭都会立刻返回 false。
+		if !c.trySendRaw(data) {
+			dropped++
+			atomic.AddUint64(&f.fanoutDropped, 1)
+		}
 	}
+	return dropped
 }
 
 // ForEach 实现 Broadcaster.ForEach。
@@ -196,6 +244,9 @@ func (f *Fanout) CloseAll() {
 }
 
 // DroppedCount 汇总所有已注册客户端的显式降级丢弃消息数，供监控面板使用。
+//
+// 口径：客户端级（队列满）丢弃之和，**不含**扇出级因总时限裁剪丢弃的部分——
+// 后者用 FanoutDroppedCount 查询。两者相加才是本次进程的广播丢弃总量。
 func (f *Fanout) DroppedCount() uint64 {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -204,4 +255,11 @@ func (f *Fanout) DroppedCount() uint64 {
 		total += c.DroppedCount()
 	}
 	return total
+}
+
+// FanoutDroppedCount 返回扇出级累计丢弃数（队列满 + 超时裁剪），
+// 与 DroppedCount 互补：大房间被总时限裁剪时，客户端根本没有被写入过，
+// 只有这个计数能反映降级发生。
+func (f *Fanout) FanoutDroppedCount() uint64 {
+	return atomic.LoadUint64(&f.fanoutDropped)
 }
