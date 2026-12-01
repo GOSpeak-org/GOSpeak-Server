@@ -2163,7 +2163,7 @@ func TestMessageService_Send_SameNonceIsIdempotent(t *testing.T) {
 // ② 空 nonce 两次 Send → 2 行（空 nonce 不得互相命中）。
 //
 // 这是最大的坑：messages.client_nonce 默认空串，存量数据大量为空；
-// 若查重不显式跳过空 nonce，WHERE client_nonce = '' 会把所有无 nonce
+// 若查重不显式跳过空 nonce，按 client_nonce 相等去查重会把所有无 nonce
 // 的消息判成同一条，第二条永远发不出去。
 func TestMessageService_Send_EmptyNonceDoesNotDedupe(t *testing.T) {
 	svc, db, roomUUID := idempotencyEnv(t)
