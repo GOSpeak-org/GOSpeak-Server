@@ -114,6 +114,9 @@ func (s *MessageService) ListSinceHistory(roomUUID string, actor MessageActor, s
 			EditedAt:   m.EditedAt,
 			Deleted:    deleted,
 			CreatedAt:  m.CreatedAt,
+			// 回填 client_nonce：客户端据此把本地乐观项与服务端消息对上（R3-3），
+			// 断线补拉后不会出现「乐观项 + 服务端项」并存的重复气泡。
+			ClientNonce: m.ClientNonce,
 		}
 	}
 	s.enrichMentions(items)

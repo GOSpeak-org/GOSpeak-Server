@@ -221,6 +221,9 @@ type unreadCursorItem struct {
 	RoomUUID            string    `json:"room_uuid"`
 	LastReadMessageUUID string    `json:"last_read_message_uuid"`
 	LastReadAt          time.Time `json:"last_read_at"`
+	// UnreadCount 是该用户在该房间的真实未读数（服务端算好）。
+	// 客户端用它覆盖本地计数，避免「有游标就清零」把断线期间的未读抹掉（R3-1）。
+	UnreadCount int64 `json:"unread_count"`
 }
 
 // MarkRead 推进「用户 × 房间」已读游标。
@@ -264,7 +267,7 @@ func (h *MessageHandler) MarkRead(c *gin.Context) {
 
 // Unread 返回当前用户在各房间的已读游标，供客户端跨端对齐未读。
 // @Summary      未读游标列表
-// @Description  返回当前用户在各房间的已读游标（room_uuid / last_read_message_uuid / last_read_at）
+// @Description  返回当前用户在各房间的已读游标与真实未读数（room_uuid / last_read_message_uuid / last_read_at / unread_count）
 // @Tags         消息
 // @Accept       json
 // @Produce      json
@@ -288,6 +291,7 @@ func (h *MessageHandler) Unread(c *gin.Context) {
 			RoomUUID:            row.RoomUUID,
 			LastReadMessageUUID: row.LastReadMessageUUID,
 			LastReadAt:          row.LastReadAt,
+			UnreadCount:         row.UnreadCount,
 		}
 	}
 	pkg.Success(c, gin.H{"items": items})

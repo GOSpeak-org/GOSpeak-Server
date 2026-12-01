@@ -2,6 +2,8 @@ package repository
 
 import (
 	"GOSpeak/internal/model"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -172,4 +174,67 @@ func (r *MessageRepository) ListMentions(messageUUIDs []string) ([]model.Message
 	var rows []model.MessageMention
 	err := r.db.Where("message_uuid IN ?", messageUUIDs).Find(&rows).Error
 	return rows, err
+}
+
+// CountUnreadByRoom 批量统计「用户在各房间的未读消息数」（R3-1）。
+//
+// 定义：对每个 (room_uuid, since) 组合，统计该房间中 created_at > since、
+// 非本人发送、未删除的消息条数。
+//
+// **避免 N+1**：用一条 SQL 的 CASE 聚合同时算出所有房间的计数，而不是每个房间
+// 单独 COUNT 一次。用户级房间数通常几十以内，单条查询即可完成。
+//
+// 参数：cursors 为「房间 → 已读时间水位」，只含该用户有游标的房间；
+// userUUID 用于排除本人发送的消息（自己的消息不计未读）。
+// 返回：room_uuid → 未读数；无未读的房间不出现在结果里（调用方按 0 处理）。
+func (r *MessageRepository) CountUnreadByRoom(
+	userUUID string,
+	cursors map[string]time.Time,
+) (map[string]int64, error) {
+	if len(cursors) == 0 {
+		return map[string]int64{}, nil
+	}
+	ctx, cancel := repoTimeoutCtx()
+	defer cancel()
+
+	// 拼 SUM(CASE WHEN room_uuid = ? AND created_at > ? THEN 1 ELSE 0 END) 聚合。
+	var sb strings.Builder
+	sb.WriteString("SELECT ")
+	args := make([]interface{}, 0, len(cursors)*2+2)
+	rooms := make([]string, 0, len(cursors))
+	for room := range cursors {
+		rooms = append(rooms, room)
+	}
+	// map 遍历顺序随机，排序保证 SQL 稳定（便于日志与测试比对）。
+	sort.Strings(rooms)
+	for i, room := range rooms {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString("SUM(CASE WHEN room_uuid = ? AND created_at > ? THEN 1 ELSE 0 END) AS c")
+		sb.WriteString(strconv.Itoa(i))
+		args = append(args, room, cursors[room])
+	}
+	sb.WriteString(" FROM messages WHERE room_uuid IN ? AND author_uuid <> ? AND deleted_at IS NULL")
+	args = append(args, rooms, userUUID)
+
+	var row map[string]interface{}
+	if err := r.db.WithContext(ctx).Raw(sb.String(), args...).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rooms))
+	for i, room := range rooms {
+		key := "c" + strconv.Itoa(i)
+		switch v := row[key].(type) {
+		case int64:
+			if v > 0 {
+				out[room] = v
+			}
+		case int:
+			if v > 0 {
+				out[room] = int64(v)
+			}
+		}
+	}
+	return out, nil
 }

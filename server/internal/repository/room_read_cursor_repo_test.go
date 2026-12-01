@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -316,5 +317,142 @@ func TestRoomReadCursorListByUser(t *testing.T) {
 	}
 	if len(empty) != 0 {
 		t.Fatalf("ListByUser(ghost) = %d rows, want 0", len(empty))
+	}
+}
+
+// TestRoomReadCursorUpsertIsMonotonic 覆盖 R3-2：多端乱序上报时，
+// 较旧的游标不得把较新的覆盖回去（先写新、再写旧，仍应保留新值）。
+//
+// 同刻取舍：last_read_at 相等时后写生效（用 >= 而非 >），因此这里用
+// 「严格更旧」的时间来验证单调性，避免与同刻语义混淆。
+func TestRoomReadCursorUpsertIsMonotonic(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	newer := time.Now().UTC()
+	older := newer.Add(-10 * time.Minute)
+
+	// 先写较新游标（设备 A 已读到 m10）。
+	if err := repo.Upsert("u1", "r1", "m10", newer); err != nil {
+		t.Fatalf("upsert newer: %v", err)
+	}
+	// 再写较旧游标（设备 B 迟到的 m5 上报）。
+	if err := repo.Upsert("u1", "r1", "m5", older); err != nil {
+		t.Fatalf("upsert older: %v", err)
+	}
+
+	got, err := repo.Get("u1", "r1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.LastReadMessageUUID != "m10" {
+		t.Fatalf("last_read_message_uuid = %q, want %q (older upsert must not roll back)",
+			got.LastReadMessageUUID, "m10")
+	}
+	if !got.LastReadAt.Equal(newer) {
+		t.Fatalf("last_read_at = %v, want %v (must keep the newer timestamp)", got.LastReadAt, newer)
+	}
+
+	var n int64
+	if err := db.Model(&model.RoomReadCursor{}).Count(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("rows = %d, want 1 (upsert must stay idempotent)", n)
+	}
+}
+
+// TestRoomReadCursorUpsertAdvancesOnNewer 断言「更晚的游标能正常推进」——
+// 与单调性测试配对，防止把条件写反（只接受更旧）也通过。
+func TestRoomReadCursorUpsertAdvancesOnNewer(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	base := time.Now().UTC().Add(-time.Hour)
+	if err := repo.Upsert("u1", "r1", "m1", base); err != nil {
+		t.Fatalf("upsert first: %v", err)
+	}
+	later := base.Add(30 * time.Minute)
+	if err := repo.Upsert("u1", "r1", "m2", later); err != nil {
+		t.Fatalf("upsert later: %v", err)
+	}
+
+	got, err := repo.Get("u1", "r1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.LastReadMessageUUID != "m2" || !got.LastReadAt.Equal(later) {
+		t.Fatalf("cursor = {%q, %v}, want {m2, %v} (newer must advance)",
+			got.LastReadMessageUUID, got.LastReadAt, later)
+	}
+}
+
+// TestRoomReadCursorUpsertSameTimestampOverwrites 固化同刻取舍：
+// last_read_at 相等时后写生效（>= 语义），避免游标卡在第一条。
+func TestRoomReadCursorUpsertSameTimestampOverwrites(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	same := time.Now().UTC()
+	if err := repo.Upsert("u1", "r1", "m-first", same); err != nil {
+		t.Fatalf("upsert first: %v", err)
+	}
+	if err := repo.Upsert("u1", "r1", "m-second", same); err != nil {
+		t.Fatalf("upsert second: %v", err)
+	}
+
+	got, err := repo.Get("u1", "r1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.LastReadMessageUUID != "m-second" {
+		t.Fatalf("last_read_message_uuid = %q, want m-second (same-timestamp later write wins)",
+			got.LastReadMessageUUID)
+	}
+}
+
+// TestRoomReadCursorListByUserIndex 覆盖 R3-4：ListByUser 的
+// WHERE user_uuid = ? ORDER BY updated_at DESC 必须走 (user_uuid, updated_at)
+// 复合索引，不得出现 TEMP B-TREE 排序。
+func TestRoomReadCursorListByUserIndex(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	if !db.Migrator().HasIndex(&model.RoomReadCursor{}, "idx_room_read_cursor_user_updated") {
+		t.Fatal("idx_room_read_cursor_user_updated missing")
+	}
+
+	var plan []struct {
+		ID, Parent, Notused int
+		Detail              string
+	}
+	if err := db.Raw(
+		"EXPLAIN QUERY PLAN SELECT * FROM room_read_cursors WHERE user_uuid = ? ORDER BY updated_at DESC",
+		"u1",
+	).Scan(&plan).Error; err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	usedIndex := false
+	for _, p := range plan {
+		t.Logf("PLAN: %s", p.Detail)
+		if p.Detail == "USE TEMP B-TREE FOR ORDER BY" {
+			t.Fatal("ListByUser still sorts via TEMP B-TREE; the (user_uuid, updated_at) index is not being used")
+		}
+		if strings.Contains(p.Detail, "idx_room_read_cursor_user_updated") {
+			usedIndex = true
+		}
+	}
+	if !usedIndex {
+		t.Fatalf("query plan does not use idx_room_read_cursor_user_updated: %+v", plan)
 	}
 }
