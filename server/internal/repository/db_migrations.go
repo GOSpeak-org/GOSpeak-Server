@@ -336,6 +336,7 @@ func migrationModels() []any {
 		&model.PluginConfig{},
 		&model.PluginKV{},
 		&model.PluginRequestLog{},
+		&model.RoomReadCursor{},
 	}
 }
 
