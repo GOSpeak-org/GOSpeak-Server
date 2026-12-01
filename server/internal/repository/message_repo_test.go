@@ -256,3 +256,48 @@ func TestMessageRepoListSinceScopedToRoom(t *testing.T) {
 		t.Fatalf("rows = %+v, want only since-scope-r1", rows)
 	}
 }
+
+// TestMessageRepoListSinceEmptyResult 断言无增量时是**空结果而非错误**：
+// len(rows)==0 且 hasMore=false。
+//
+// 客户端断线重连后会高频调用 since 且经常拿不到新消息，"没消息"必须是
+// 正常返回值而不是 error，否则客户端会把正常静默当成故障重试。
+// 这里只断言 len()==0（不比较 nil）：仓储层 nil 切片与空切片等价，
+// 「响应里 items 是 [] 而不是 null」由 service 层 make() 保证，
+// 对应断言在 service/message_history_test.go 与 routes 测试里。
+func TestMessageRepoListSinceEmptyResult(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+	const room = "since-empty-room"
+	t0 := time.Now().UTC().Add(-time.Hour)
+
+	// 房间里没有任何消息。
+	rows, hasMore, err := repo.ListSince(room, t0, 100)
+	if err != nil {
+		t.Fatalf("ListSince on empty room: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("rows = %d, want 0 on empty room", len(rows))
+	}
+	if hasMore {
+		t.Fatal("hasMore = true, want false on empty room")
+	}
+
+	// 房间有消息但全部落在 since 之前（严格大于边界），同样应为空结果。
+	if err := db.Create(&model.Message{
+		UUID: "since-e-m0", RoomUUID: room, AuthorID: "a", Content: "c",
+		CreatedAt: t0.Add(-time.Minute),
+	}).Error; err != nil {
+		t.Fatalf("seed since-e-m0: %v", err)
+	}
+	rows, hasMore, err = repo.ListSince(room, t0, 100)
+	if err != nil {
+		t.Fatalf("ListSince after seeding older message: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("rows = %d, want 0 when all messages are older than since", len(rows))
+	}
+	if hasMore {
+		t.Fatal("hasMore = true, want false when all messages are older than since")
+	}
+}
