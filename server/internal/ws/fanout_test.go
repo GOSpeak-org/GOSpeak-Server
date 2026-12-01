@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"GOSpeak/internal/protocol"
 )
@@ -360,5 +361,129 @@ func TestFanout_CloseAll(t *testing.T) {
 	f.CloseAll()
 	if atomic.LoadUint64(&c1.closedCount) != 1 || atomic.LoadUint64(&c2.closedCount) != 1 {
 		t.Fatalf("expected both closed, c1=%d c2=%d", c1.closedCount, c2.closedCount)
+	}
+}
+
+// ─── P4-2：sendAll 非阻塞 + 总时限裁剪 ───
+
+// TestFanoutSendAllDoesNotBlockOnSlowClient 覆盖契约核心场景：
+// 1 个永不消费（发送队列已满）的慢客户端 + N 个正常客户端，
+// sendAll 必须在 1s 内返回，且 dropped > 0。
+//
+// 旧实现用无缓冲 jobs + 同步 wg.Wait 串行化 sendRaw 的 500ms 超时，
+// 单客户端就能把整条广播拖到 500ms 量级；本用例是它的回归护栏。
+func TestFanoutSendAllDoesNotBlockOnSlowClient(t *testing.T) {
+	f := NewFanout()
+	const normalCount = 50
+
+	slow := NewTestClient("slow", nil)
+	f.Add(slow)
+	targets := make([]*Client, 0, normalCount+1)
+	targets = append(targets, slow)
+	for i := 0; i < normalCount; i++ {
+		c := NewTestClient(fmt.Sprintf("normal-%d", i), nil)
+		f.Add(c)
+		targets = append(targets, c)
+	}
+
+	// 慢客户端：writeCh 填满且永不消费（没有 writeLoop）。
+	fillWriteQueue(t, slow)
+
+	start := time.Now()
+	dropped := f.sendAll(targets, map[string]string{"event": protocol.EventRoomUpdated})
+	elapsed := time.Since(start)
+
+	if elapsed > time.Second {
+		t.Fatalf("sendAll blocked %s on a slow client, want < 1s", elapsed)
+	}
+	if dropped == 0 {
+		t.Fatal("sendAll dropped = 0, want > 0 (slow client's queue is full)")
+	}
+	if got := f.FanoutDroppedCount(); got == 0 {
+		t.Fatal("FanoutDroppedCount = 0, want > 0 (drop must be observable)")
+	}
+	if got := slow.DroppedCount(); got == 0 {
+		t.Fatal("slow client DroppedCount = 0, want > 0")
+	}
+	// 正常客户端必须全部收到，慢客户端不得连累他人。
+	for _, c := range targets[1:] {
+		select {
+		case <-c.writeCh:
+		default:
+			t.Fatalf("normal client %s missed the broadcast", c.ID())
+		}
+	}
+}
+
+// TestFanoutSendAllNonBlockingEnqueueIsFast 断言逐客户端入队确实是 select/default
+// 非阻塞：即使所有目标队列都已满，整体耗时也远低于单次发送超时（500ms）。
+func TestFanoutSendAllNonBlockingEnqueueIsFast(t *testing.T) {
+	f := NewFanout()
+	const n = 200
+	targets := make([]*Client, 0, n)
+	for i := 0; i < n; i++ {
+		c := NewTestClient(fmt.Sprintf("full-%d", i), nil)
+		f.Add(c)
+		fillWriteQueue(t, c)
+		targets = append(targets, c)
+	}
+
+	start := time.Now()
+	dropped := f.sendAll(targets, map[string]string{"event": protocol.EventRoomUpdated})
+	elapsed := time.Since(start)
+
+	// 若退化成阻塞写，n 个满队列至少会串行等待 n×500ms。
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("sendAll took %s for %d full queues, want non-blocking (<100ms)", elapsed, n)
+	}
+	if dropped != n {
+		t.Fatalf("dropped = %d, want %d (every full queue must be dropped)", dropped, n)
+	}
+	if got := f.FanoutDroppedCount(); got != n {
+		t.Fatalf("FanoutDroppedCount = %d, want %d", got, n)
+	}
+}
+
+// TestFanoutSendAllDeadlineTrimsRemainingTargets 覆盖「总时限裁剪剩余 targets」：
+// 把 sendAllTimeout 压到 0 让 context 立即过期，断言剩余 targets 被整体计入
+// dropped、且没有任何客户端收到消息。
+func TestFanoutSendAllDeadlineTrimsRemainingTargets(t *testing.T) {
+	orig := sendAllTimeout
+	sendAllTimeout = 0 // 立即过期，确定性触发裁剪分支
+	t.Cleanup(func() { sendAllTimeout = orig })
+
+	f := NewFanout()
+	const n = 10
+	targets := make([]*Client, 0, n)
+	for i := 0; i < n; i++ {
+		c := NewTestClient(fmt.Sprintf("trim-%d", i), nil)
+		f.Add(c)
+		targets = append(targets, c)
+	}
+
+	dropped := f.sendAll(targets, map[string]string{"event": protocol.EventRoomUpdated})
+
+	if dropped != n {
+		t.Fatalf("dropped = %d, want %d (all targets trimmed by deadline)", dropped, n)
+	}
+	if got := f.FanoutDroppedCount(); got != n {
+		t.Fatalf("FanoutDroppedCount = %d, want %d", got, n)
+	}
+	// 裁剪发生在入队之前：所有客户端队列都应为空。
+	for _, c := range targets {
+		if got := len(c.writeCh); got != 0 {
+			t.Fatalf("client %s queued %d messages after deadline trim, want 0", c.ID(), got)
+		}
+	}
+}
+
+// TestFanoutSendAllEmptyTargets 断言空目标直接返回 0 且不计丢弃。
+func TestFanoutSendAllEmptyTargets(t *testing.T) {
+	f := NewFanout()
+	if got := f.sendAll(nil, map[string]string{"event": protocol.EventRoomUpdated}); got != 0 {
+		t.Fatalf("sendAll(nil) = %d, want 0", got)
+	}
+	if got := f.FanoutDroppedCount(); got != 0 {
+		t.Fatalf("FanoutDroppedCount = %d, want 0", got)
 	}
 }
