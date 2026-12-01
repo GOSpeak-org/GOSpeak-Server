@@ -1,10 +1,17 @@
 package repository
 
 import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"GOSpeak/internal/model"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 // TestRoomReadCursorAutoMigrate 覆盖 Task 10 的建表契约：
@@ -126,5 +133,188 @@ func TestRoomReadCursorUniqueEnforced(t *testing.T) {
 	}
 	if n != 3 {
 		t.Fatalf("rows = %d, want 3", n)
+	}
+}
+
+// ─── Task 11：仓储幂等 Upsert ───
+
+// TestRoomReadCursorUpsertIdempotent 覆盖契约核心：连续两次 Upsert 同一
+// (user_uuid, room_uuid) 后表内仅 1 行，且 last_read_message_uuid 为最新值。
+func TestRoomReadCursorUpsertIdempotent(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	first := time.Now().UTC().Add(-time.Minute)
+	if err := repo.Upsert("u1", "r1", "m1", first); err != nil {
+		t.Fatalf("first upsert: %v", err)
+	}
+	second := time.Now().UTC()
+	if err := repo.Upsert("u1", "r1", "m2", second); err != nil {
+		t.Fatalf("second upsert: %v", err)
+	}
+
+	var n int64
+	if err := db.Model(&model.RoomReadCursor{}).
+		Where("user_uuid = ? AND room_uuid = ?", "u1", "r1").Count(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("rows = %d, want 1 (upsert must not insert a second row)", n)
+	}
+
+	got, err := repo.Get("u1", "r1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.LastReadMessageUUID != "m2" {
+		t.Fatalf("last_read_message_uuid = %q, want %q (must be overwritten)", got.LastReadMessageUUID, "m2")
+	}
+	if !got.LastReadAt.Equal(second) {
+		t.Fatalf("last_read_at = %v, want %v (must be overwritten)", got.LastReadAt, second)
+	}
+}
+
+// TestRoomReadCursorUpsertUsesSingleOnConflictStatement 断言 Upsert 是
+// 单条 INSERT ... ON CONFLICT DO UPDATE，绝不出现 DELETE（禁止先删后插）。
+func TestRoomReadCursorUpsertUsesSingleOnConflictStatement(t *testing.T) {
+	capture := &sqlCaptureLogger{}
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: capture})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	if err := repo.Upsert("u1", "r1", "m1", time.Now()); err != nil {
+		t.Fatalf("first upsert: %v", err)
+	}
+
+	capture.reset()
+	if err := repo.Upsert("u1", "r1", "m2", time.Now()); err != nil {
+		t.Fatalf("conflicting upsert: %v", err)
+	}
+
+	if !capture.contains("ON CONFLICT") || !capture.contains("DO UPDATE") {
+		t.Fatalf("upsert must be a single ON CONFLICT DO UPDATE statement, got: %s", capture.joined())
+	}
+	if capture.contains("DELETE") {
+		t.Fatalf("upsert must not delete the previous row first, got: %s", capture.joined())
+	}
+}
+
+// TestRoomReadCursorUpsertConcurrentNoUniqueViolation 并发推进同一 (user, room)：
+// 先删后插的旧写法会撞 idx_room_read_cursor_user_room，单语句 upsert 不会。
+func TestRoomReadCursorUpsertConcurrentNoUniqueViolation(t *testing.T) {
+	dsn := "file:" + filepath.Join(t.TempDir(), "cursor-concurrent.db") +
+		"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(4)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	const workers = 6
+	const rounds = 3
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			for r := 0; r < rounds; r++ {
+				if err := repo.Upsert("same-user", "same-room", fmt.Sprintf("m-%d-%d", i, r), time.Now()); err != nil {
+					errs[i] = err
+					return
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d: concurrent upsert failed (unique violation?): %v", i, err)
+		}
+	}
+	var n int64
+	if err := db.Model(&model.RoomReadCursor{}).Count(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("concurrent upserts must leave exactly 1 row, got %d", n)
+	}
+}
+
+// TestRoomReadCursorGetNotFound 断言未命中返回 gorm.ErrRecordNotFound（交给 service 转 AppError）。
+func TestRoomReadCursorGetNotFound(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	_, err := repo.Get("nobody", "no-room")
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("Get on missing cursor: err = %v, want gorm.ErrRecordNotFound", err)
+	}
+}
+
+// TestRoomReadCursorListByUser 断言按用户列出全部游标，且按 updated_at 倒序。
+func TestRoomReadCursorListByUser(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	base := time.Now().UTC()
+	if err := repo.Upsert("u1", "room-old", "m1", base.Add(-time.Hour)); err != nil {
+		t.Fatalf("upsert room-old: %v", err)
+	}
+	if err := repo.Upsert("u1", "room-new", "m2", base); err != nil {
+		t.Fatalf("upsert room-new: %v", err)
+	}
+	if err := repo.Upsert("u2", "room-other", "m3", base); err != nil {
+		t.Fatalf("upsert u2: %v", err)
+	}
+
+	rows, err := repo.ListByUser("u1")
+	if err != nil {
+		t.Fatalf("ListByUser: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (only u1's cursors)", len(rows))
+	}
+	if rows[0].RoomUUID != "room-new" {
+		t.Fatalf("rows[0].room_uuid = %q, want room-new (updated_at DESC)", rows[0].RoomUUID)
+	}
+	if rows[1].RoomUUID != "room-old" {
+		t.Fatalf("rows[1].room_uuid = %q, want room-old", rows[1].RoomUUID)
+	}
+
+	empty, err := repo.ListByUser("ghost")
+	if err != nil {
+		t.Fatalf("ListByUser(ghost): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("ListByUser(ghost) = %d rows, want 0", len(empty))
 	}
 }
