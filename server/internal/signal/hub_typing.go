@@ -10,7 +10,8 @@ import (
 
 const (
 	// typingBroadcastInterval：持续输入时最多每 2s 向房间广播一次「仍在输入」。
-	// 前端收到后会刷新本地 5s TTL，因此 2s 的心跳足够维持提示不闪烁。
+	// 前端 TYPING_TTL_MS 为 6s（client/web/src/stores/typingStore.ts），2s 的
+	// 心跳足以维持提示不闪烁：即便丢一次心跳，6s TTL 仍覆盖下一次续期。
 	typingBroadcastInterval = 2 * time.Second
 	// typingStaleAfter：超过 30s 没有任何上报（例如浏览器崩溃）就回收状态。
 	typingStaleAfter = 30 * time.Second
