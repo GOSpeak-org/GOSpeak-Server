@@ -75,6 +75,36 @@ func TestCatalogAckResults(t *testing.T) {
 	}
 }
 
+// catalogEntry 按事件名查 Catalog 条目。
+func catalogEntry(name string) (Event, bool) {
+	for _, e := range Catalog {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return Event{}, false
+}
+
+// message:send 的 ACK 语义边界必须被目录钉死：
+//   - Ack=true：上行必须有 ACK，否则客户端拿不到「已受理/被拒」的结果；
+//   - AckData==""：成功 ACK 不带任何业务 data，只表示「服务端已受理」。
+//
+// 消息落库事实**只能**由 message:created 表达，客户端不得以 ACK 成功作为
+// 已送达依据。若本测试失败（AckData 非空或 Ack=false），说明目录条目与设计
+// 冲突，必须先修正 Catalog 再改其他代码。
+func TestMessageSendAckSemanticsDocumented(t *testing.T) {
+	entry, ok := catalogEntry(EventMessageSend)
+	if !ok {
+		t.Fatalf("message:send missing from catalog")
+	}
+	if !entry.Ack {
+		t.Fatalf("message:send must require ACK")
+	}
+	if entry.AckData != "" {
+		t.Fatalf("message:send ACK must carry no data, got %q", entry.AckData)
+	}
+}
+
 // 关键事件的 ACK 结果必须被 Catalog 覆盖（防漏登记导致生成侧退回 unknown）。
 func TestCatalogAckResultCoverage(t *testing.T) {
 	want := map[string]Event{
