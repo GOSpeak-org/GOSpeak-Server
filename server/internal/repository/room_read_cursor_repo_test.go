@@ -456,3 +456,77 @@ func TestRoomReadCursorListByUserIndex(t *testing.T) {
 		t.Fatalf("query plan does not use idx_room_read_cursor_user_updated: %+v", plan)
 	}
 }
+
+// TestRoomReadCursorUpsertSameTimestampTieBreak 把「同刻后写生效」这个取舍钉死（t43）。
+//
+// 仓储层条件用 >=，故 last_read_at 完全相等时由**写入顺序**决定结果，与消息
+// 真实先后无关。本用例显式覆盖会回退的那个方向，防止后人误以为单调性在同刻
+// 也成立。若将来改为按 id 二级比较，本用例的期望值需要同步更新。
+func TestRoomReadCursorUpsertSameTimestampTieBreak(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	same := time.Now().UTC()
+
+	// 情形 A（会回退）：先写较晚消息，再写较早消息 → 落成较早。
+	if err := repo.Upsert("u-tie-a", "r1", "m-later", same); err != nil {
+		t.Fatalf("upsert m-later: %v", err)
+	}
+	if err := repo.Upsert("u-tie-a", "r1", "m-earlier", same); err != nil {
+		t.Fatalf("upsert m-earlier: %v", err)
+	}
+	gotA, err := repo.Get("u-tie-a", "r1")
+	if err != nil {
+		t.Fatalf("Get A: %v", err)
+	}
+	if gotA.LastReadMessageUUID != "m-earlier" {
+		t.Fatalf("same-timestamp later write must win: got %q, want m-earlier (documented tradeoff: >= makes last writer win regardless of message order)",
+			gotA.LastReadMessageUUID)
+	}
+
+	// 情形 B（符合预期）：先写较早消息，再写较晚消息 → 落成较晚。
+	if err := repo.Upsert("u-tie-b", "r1", "m-earlier", same); err != nil {
+		t.Fatalf("upsert m-earlier: %v", err)
+	}
+	if err := repo.Upsert("u-tie-b", "r1", "m-later", same); err != nil {
+		t.Fatalf("upsert m-later: %v", err)
+	}
+	gotB, err := repo.Get("u-tie-b", "r1")
+	if err != nil {
+		t.Fatalf("Get B: %v", err)
+	}
+	if gotB.LastReadMessageUUID != "m-later" {
+		t.Fatalf("got %q, want m-later", gotB.LastReadMessageUUID)
+	}
+}
+
+// TestRoomReadCursorUpsertSubMillisecondAdvances 断言亚毫秒差能正常推进：
+// SQLite 以文本存 datetime 保留纳秒，故「晚 500µs」不算同刻。
+// 这条与 TieBreak 配对，说明同刻回退只在「完全相等」时发生。
+func TestRoomReadCursorUpsertSubMillisecondAdvances(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	repo := NewRoomReadCursorRepository(db)
+
+	earlier := time.Now().UTC()
+	later := earlier.Add(500 * time.Microsecond)
+	if err := repo.Upsert("u1", "r1", "m-earlier", earlier); err != nil {
+		t.Fatalf("upsert earlier: %v", err)
+	}
+	if err := repo.Upsert("u1", "r1", "m-later", later); err != nil {
+		t.Fatalf("upsert later: %v", err)
+	}
+
+	got, err := repo.Get("u1", "r1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.LastReadMessageUUID != "m-later" {
+		t.Fatalf("sub-millisecond later message must advance: got %q, want m-later", got.LastReadMessageUUID)
+	}
+}

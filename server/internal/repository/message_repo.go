@@ -178,45 +178,64 @@ func (r *MessageRepository) ListMentions(messageUUIDs []string) ([]model.Message
 
 // CountUnreadByRoom 批量统计「用户在各房间的未读消息数」（R3-1）。
 //
-// 定义：对每个 (room_uuid, since) 组合，统计该房间中 created_at > since、
+// 定义：对每个 (room_uuid, watermark) 组合，统计该房间中 created_at > watermark、
 // 非本人发送、未删除的消息条数。
 //
-// **避免 N+1**：用一条 SQL 的 CASE 聚合同时算出所有房间的计数，而不是每个房间
-// 单独 COUNT 一次。用户级房间数通常几十以内，单条查询即可完成。
+// **索引利用（R2-4）**：把每个房间的 (room_uuid = ? AND created_at > ?) 作为
+// OR-of-AND 条件放进 **WHERE**，SUM(CASE WHEN room_uuid = ? THEN 1 ELSE 0 END)
+// 只负责把命中行分桶。这样 idx_msg_room_created 的 (room_uuid, created_at)
+// 复合前缀能真正生效，扫描量是「水位之后的新消息数」而不是「房间历史总消息数」。
 //
-// 参数：cursors 为「房间 → 已读时间水位」，只含该用户有游标的房间；
+// 对比旧写法（水位条件放在 SUM(CASE) 里）：EXPLAIN 实测只能用到 room_uuid
+// 前缀，created_at 退化为过滤条件，扫描量 = 房间历史总量。而 /unread 是
+// 每次重连都调的接口，大房间历史会让它线性变慢。
+//
+// **成本模型**：单条查询，扫描量 ≈ Σ(各房间水位之后的消息数)，通常是个位数到
+// 几十；房间数在用户级（几十以内）。参数用占位符绑定，无注入风险。
+//
+// 参数：watermarks 为「房间 → 已读时间水位」，只含该用户有游标的房间；
 // userUUID 用于排除本人发送的消息（自己的消息不计未读）。
 // 返回：room_uuid → 未读数；无未读的房间不出现在结果里（调用方按 0 处理）。
 func (r *MessageRepository) CountUnreadByRoom(
 	userUUID string,
-	cursors map[string]time.Time,
+	watermarks map[string]time.Time,
 ) (map[string]int64, error) {
-	if len(cursors) == 0 {
+	if len(watermarks) == 0 {
 		return map[string]int64{}, nil
 	}
 	ctx, cancel := repoTimeoutCtx()
 	defer cancel()
 
-	// 拼 SUM(CASE WHEN room_uuid = ? AND created_at > ? THEN 1 ELSE 0 END) 聚合。
-	var sb strings.Builder
-	sb.WriteString("SELECT ")
-	args := make([]interface{}, 0, len(cursors)*2+2)
-	rooms := make([]string, 0, len(cursors))
-	for room := range cursors {
+	rooms := make([]string, 0, len(watermarks))
+	for room := range watermarks {
 		rooms = append(rooms, room)
 	}
 	// map 遍历顺序随机，排序保证 SQL 稳定（便于日志与测试比对）。
 	sort.Strings(rooms)
+
+	var sb strings.Builder
+	sb.WriteString("SELECT ")
+	args := make([]interface{}, 0, len(rooms)*4+1)
+	// 分桶表达式：只按 room_uuid 分组，不再重复水位条件。
 	for i, room := range rooms {
 		if i > 0 {
 			sb.WriteString(", ")
 		}
-		sb.WriteString("SUM(CASE WHEN room_uuid = ? AND created_at > ? THEN 1 ELSE 0 END) AS c")
+		sb.WriteString("SUM(CASE WHEN room_uuid = ? THEN 1 ELSE 0 END) AS c")
 		sb.WriteString(strconv.Itoa(i))
-		args = append(args, room, cursors[room])
+		args = append(args, room)
 	}
-	sb.WriteString(" FROM messages WHERE room_uuid IN ? AND author_uuid <> ? AND deleted_at IS NULL")
-	args = append(args, rooms, userUUID)
+	// WHERE：OR-of-AND，让 (room_uuid, created_at) 复合索引前缀生效。
+	sb.WriteString(" FROM messages WHERE (")
+	for i, room := range rooms {
+		if i > 0 {
+			sb.WriteString(" OR ")
+		}
+		sb.WriteString("(room_uuid = ? AND created_at > ?)")
+		args = append(args, room, watermarks[room])
+	}
+	sb.WriteString(") AND author_uuid <> ? AND deleted_at IS NULL")
+	args = append(args, userUUID)
 
 	var row map[string]interface{}
 	if err := r.db.WithContext(ctx).Raw(sb.String(), args...).Take(&row).Error; err != nil {
@@ -235,6 +254,30 @@ func (r *MessageRepository) CountUnreadByRoom(
 				out[room] = int64(v)
 			}
 		}
+	}
+	return out, nil
+}
+
+// GetByUUIDs 批量按 UUID 读取消息，返回 uuid → *Message。
+//
+// 用于消除「逐条 GetByUUID」的 N+1（R2-4）：ListUnreadCursors 需要把每个
+// 游标的 LastReadMessageUUID 换算成 created_at 水位，房间数几十时逐条查
+// 会产生几十次往返。这里一次 WHERE uuid IN (...) 取回。
+//
+// 未命中的 UUID 不出现在返回 map 里（调用方需处理缺失，例如退化为 LastReadAt）。
+func (r *MessageRepository) GetByUUIDs(uuids []string) (map[string]*model.Message, error) {
+	if len(uuids) == 0 {
+		return map[string]*model.Message{}, nil
+	}
+	ctx, cancel := repoTimeoutCtx()
+	defer cancel()
+	var rows []model.Message
+	if err := r.db.WithContext(ctx).Where("uuid IN ?", uuids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]*model.Message, len(rows))
+	for i := range rows {
+		out[rows[i].UUID] = &rows[i]
 	}
 	return out, nil
 }

@@ -12,7 +12,9 @@ type RoomReadCursor struct {
 	ID       uint   `gorm:"primaryKey" json:"id"`
 	UserUUID string `gorm:"size:36;not null;uniqueIndex:idx_room_read_cursor_user_room,priority:1;index:idx_room_read_cursor_user_updated,priority:1" json:"user_uuid"`
 	RoomUUID string `gorm:"size:36;not null;uniqueIndex:idx_room_read_cursor_user_room,priority:2" json:"room_uuid"`
-	// LastReadMessageUUID 是游标指向的消息；空串表示「只标记房间已读、不指定消息」。
+	// LastReadMessageUUID 必填，指向该用户已读到的消息；由 MarkRoomRead 校验其
+	// 存在且归属该房间（不存在「只标房间已读、不指定消息」的写入路径）。
+	// 空串只可能出现在历史数据里，读取方需按「水位退化为 LastReadAt」处理。
 	LastReadMessageUUID string    `gorm:"size:36" json:"last_read_message_uuid"`
 	LastReadAt          time.Time `json:"last_read_at"`
 	CreatedAt           time.Time `json:"created_at"`

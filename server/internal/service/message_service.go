@@ -236,7 +236,7 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 			if !s.syncWriteAllowed {
 				return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "message persistence unavailable on data-plane instance")
 			}
-			if perr := s.persistMessageSync(msgUUID, roomUUID, actor.Identity, actor.UserUUID, content, replyTo, mentions, now); perr != nil {
+			if perr := s.persistMessageSync(msgUUID, roomUUID, actor.Identity, actor.UserUUID, content, replyTo, clientNonce, mentions, now); perr != nil {
 				return nil, perr
 			}
 			return dto, nil
@@ -269,7 +269,7 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 		if !s.syncWriteAllowed {
 			return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "message persistence unavailable on data-plane instance")
 		}
-		if err := s.persistMessageSync(msgUUID, roomUUID, actor.Identity, actor.UserUUID, content, replyTo, mentions, now); err != nil {
+		if err := s.persistMessageSync(msgUUID, roomUUID, actor.Identity, actor.UserUUID, content, replyTo, clientNonce, mentions, now); err != nil {
 			return nil, err
 		}
 	}
@@ -277,10 +277,13 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 }
 
 // persistMessageSync 同步落库一条消息及其 @提及关系，供广播/队列不可用时的兜底路径使用。
-func (s *MessageService) persistMessageSync(msgUUID, roomUUID, authorID, authorUUID, content, replyTo string, mentions []string, now time.Time) error {
+func (s *MessageService) persistMessageSync(msgUUID, roomUUID, authorID, authorUUID, content, replyTo, clientNonce string, mentions []string, now time.Time) error {
 	m := &model.Message{
 		UUID: msgUUID, RoomUUID: roomUUID, AuthorID: authorID,
 		AuthorUUID: authorUUID, Content: content, ReplyTo: replyTo,
+		// client_nonce 必须落库（R2-1）：断线补拉时随 DTO 回传，客户端据此把
+		// 本地乐观项与服务端消息对上，避免「乐观项 + 服务端项」并存的重复气泡。
+		ClientNonce:      clientNonce,
 		ConversationType: model.ConversationTypeRoom, Status: model.MessageStatusActive,
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -328,14 +331,24 @@ func (s *MessageService) MarkRoomRead(userUUID, roomUUID, messageUUID string) er
 	if s.readCursorRepo == nil {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, "read cursor repository unavailable")
 	}
-	// messageUUID 必填：空值直接拒绝，不再保留不可达的「只标房间已读」捷径。
+	// messageUUID 必填：空值直接拒绝，不存在「只标房间已读、不指定消息」的写入路径。
 	if strings.TrimSpace(messageUUID) == "" {
 		return pkg.NewAppError(pkg.INVALID_PARAMS, "message_uuid is required")
 	}
-	if err := s.requireMessageInRoom(roomUUID, messageUUID); err != nil {
+	msg, err := s.requireMessageInRoom(roomUUID, messageUUID)
+	if err != nil {
 		return err
 	}
-	if err := s.readCursorRepo.Upsert(userUUID, roomUUID, messageUUID, time.Now().UTC()); err != nil {
+	// **游标时间基准取消息的 CreatedAt，而不是上报时刻 time.Now()（R2-2）**：
+	// 仓储层 Upsert 的 CASE 比较的是 last_read_at，若这里传 time.Now()，
+	// 后到的请求时间戳永远 >= 已存值，CASE 恒取新值 —— 单调性形同虚设，
+	// 多端乱序上报（A 读到 m10、B 迟到的 m-old）会把游标回退，
+	// 已读消息重新变成未读。
+	//
+	// 传 msg.CreatedAt 后，CASE 表达的是「消息更新才推进」，与
+	// ListUnreadCursors 的水位口径（同样取 LastReadMessageUUID 对应消息的
+	// created_at）一致，两处语义不再分叉。
+	if err := s.readCursorRepo.Upsert(userUUID, roomUUID, messageUUID, msg.CreatedAt); err != nil {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	return nil
@@ -344,26 +357,35 @@ func (s *MessageService) MarkRoomRead(userUUID, roomUUID, messageUUID string) er
 // requireMessageInRoom 校验 messageUUID 对应消息存在且归属 roomUUID。
 // 消息不存在与「存在但属其它房间」统一返回 INVALID_PARAMS：不向调用方
 // 泄露「该 UUID 在别的房间存在」这一信息，同时都属客户端参数错误。
-func (s *MessageService) requireMessageInRoom(roomUUID, messageUUID string) error {
+// requireMessageInRoom 校验 messageUUID 对应消息存在且归属 roomUUID，
+// 并返回该消息（调用方需要它的 CreatedAt 作为游标时间基准，见 MarkRoomRead）。
+// 消息不存在与「存在但属其它房间」统一返回 INVALID_PARAMS：不向调用方
+// 泄露「该 UUID 在别的房间存在」这一信息，同时都属客户端参数错误。
+func (s *MessageService) requireMessageInRoom(roomUUID, messageUUID string) (*model.Message, error) {
 	if s.msgRepo == nil {
-		return pkg.NewAppError(pkg.INTERNAL_ERROR, "message repository unavailable")
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "message repository unavailable")
 	}
 	msg, err := s.msgRepo.GetByUUID(messageUUID)
 	if err != nil || msg == nil {
-		return pkg.NewAppError(pkg.INVALID_PARAMS, "message not found in this room")
+		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "message not found in this room")
 	}
 	if msg.RoomUUID != roomUUID {
-		return pkg.NewAppError(pkg.INVALID_PARAMS, "message not found in this room")
+		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "message not found in this room")
 	}
-	return nil
+	return msg, nil
 }
 
 // UnreadCursor 是「游标 + 该房间真实未读数」的组合（R3-1）。
 type UnreadCursor struct {
 	model.RoomReadCursor
 	// UnreadCount 是该用户在该房间、created_at > 游标水位、非本人发送、
-	// 未删除的消息条数。客户端直接用这个值覆盖本地计数，避免「只减不增」。
-	UnreadCount int64
+	// 未删除的消息条数。
+	//
+	// **指针类型是为了区分「未知」与「权威 0」（R2-3）**：计数查询失败时
+	// 置 nil，handler 侧用 omitempty 不下发该字段，客户端走「无 unread_count
+	// → 保留本地值」的分支。若这里用 int64，失败时会落 0，而 0 在前端是
+	// 合法且权威的「已读完」语义，会把本地未读静默抹掉——这正是 R2-3 的缺陷。
+	UnreadCount *int64
 }
 
 // ListUnreadCursors 返回某用户在各房间的已读游标**及其真实未读数**，供客户端
@@ -399,29 +421,49 @@ func (s *MessageService) ListUnreadCursors(userUUID string) ([]UnreadCursor, err
 	// LastReadAt 是「什么时候上报的」，与「读到哪条消息」不是一回事——用上报时刻
 	// 会把「上报之后、但消息时间在游标之前」的消息误判为未读，也会因客户端时钟
 	// 与服务端时钟差异产生抖动。消息不存在（已被硬删）时退化为 LastReadAt。
+	//
+	// **批量取（R2-4）**：先用一条 WHERE uuid IN (...) 把所有游标消息取回来，
+	// 避免「每个游标一次 GetByUUID」的 N+1（房间数几十时就是几十次往返）。
 	watermarks := make(map[string]time.Time, len(rows))
+	msgUUIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.LastReadMessageUUID != "" {
+			msgUUIDs = append(msgUUIDs, row.LastReadMessageUUID)
+		}
+	}
+	var cursorMsgs map[string]*model.Message
+	if s.msgRepo != nil && len(msgUUIDs) > 0 {
+		if got, mErr := s.msgRepo.GetByUUIDs(msgUUIDs); mErr == nil {
+			cursorMsgs = got
+		}
+	}
 	for _, row := range rows {
 		watermark := row.LastReadAt
-		if row.LastReadMessageUUID != "" && s.msgRepo != nil {
-			if msg, mErr := s.msgRepo.GetByUUID(row.LastReadMessageUUID); mErr == nil && msg != nil {
-				watermark = msg.CreatedAt
-			}
+		if msg, ok := cursorMsgs[row.LastReadMessageUUID]; ok && msg != nil {
+			watermark = msg.CreatedAt
 		}
 		watermarks[row.RoomUUID] = watermark
 	}
-	counts := map[string]int64{}
+	// counts 为 nil 表示「本次计数不可用」：所有 UnreadCount 都置 nil，
+	// handler 侧不下发该字段，客户端保留本地值（R2-3）。
+	var counts map[string]int64
 	if s.msgRepo != nil {
 		got, cErr := s.msgRepo.CountUnreadByRoom(userUUID, watermarks)
 		if cErr != nil {
-			// 计数失败不阻断游标同步：退化为 0 由客户端保留本地值，
-			// 比整个接口报错让客户端拿不到任何游标更好。
-			counts = map[string]int64{}
+			// 计数失败不阻断游标同步：仍返回游标，但**不冒充 0**。
+			counts = nil
 		} else {
 			counts = got
 		}
 	}
 	for i, row := range rows {
-		out[i] = UnreadCursor{RoomReadCursor: row, UnreadCount: counts[row.RoomUUID]}
+		cur := UnreadCursor{RoomReadCursor: row}
+		if counts != nil {
+			// 计数可用：该房间没有未读时是权威的 0（counts 里无 key）。
+			n := counts[row.RoomUUID]
+			cur.UnreadCount = &n
+		}
+		out[i] = cur
 	}
 	return out, nil
 }
