@@ -78,6 +78,7 @@ type MessageService struct {
 	userRepo         userByName
 	bus              MessageEventBus
 	queue            MessageJobQueue
+	readCursorRepo   *repository.RoomReadCursorRepository
 	syncWriteAllowed bool
 }
 
@@ -157,6 +158,13 @@ func (s *MessageService) enrichAuthorDTO(dto *MessageDTO) {
 // SetJobQueue sets the job queue for async persistence.
 func (s *MessageService) SetJobQueue(q MessageJobQueue) {
 	s.queue = q
+}
+
+// SetRoomReadCursorRepo 注入未读游标仓储（跨端未读同步用）。
+// 走 setter 而非构造函数参数，避免改动既有装配与测试签名；
+// 未注入时 MarkRoomRead / ListUnreadCursors 返回 INTERNAL_ERROR。
+func (s *MessageService) SetRoomReadCursorRepo(repo *repository.RoomReadCursorRepository) {
+	s.readCursorRepo = repo
 }
 
 func (s *MessageService) requireDomainMembership(room *model.Room, actor MessageActor) error {
@@ -289,6 +297,49 @@ func (s *MessageService) persistMessageSync(msgUUID, roomUUID, authorID, authorU
 		}
 	}
 	return nil
+}
+
+// MarkRoomRead 推进「用户 × 房间」的已读游标（跨端未读同步）。
+//
+// 只做参数校验与转发，写入幂等：同一 (user_uuid, room_uuid) 连续上报只保留一行，
+// last_read_message_uuid 覆盖为最新值。仓储未装配时返回 INTERNAL_ERROR。
+func (s *MessageService) MarkRoomRead(userUUID, roomUUID, messageUUID string) error {
+	if strings.TrimSpace(userUUID) == "" {
+		return pkg.NewAppError(pkg.TOKEN_WRONG, "user_uuid is required")
+	}
+	if strings.TrimSpace(roomUUID) == "" {
+		return pkg.NewAppError(pkg.INVALID_PARAMS, "room_uuid is required")
+	}
+	if strings.TrimSpace(messageUUID) == "" {
+		return pkg.NewAppError(pkg.INVALID_PARAMS, "message_uuid is required")
+	}
+	if s.readCursorRepo == nil {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "read cursor repository unavailable")
+	}
+	if err := s.readCursorRepo.Upsert(userUUID, roomUUID, messageUUID, time.Now().UTC()); err != nil {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+	}
+	return nil
+}
+
+// ListUnreadCursors 返回某用户在各房间的已读游标，供客户端计算未读并跨端对齐。
+//
+// 只做参数校验与转发；未命中返回空切片而非错误。
+func (s *MessageService) ListUnreadCursors(userUUID string) ([]model.RoomReadCursor, error) {
+	if strings.TrimSpace(userUUID) == "" {
+		return nil, pkg.NewAppError(pkg.TOKEN_WRONG, "user_uuid is required")
+	}
+	if s.readCursorRepo == nil {
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "read cursor repository unavailable")
+	}
+	rows, err := s.readCursorRepo.ListByUser(userUUID)
+	if err != nil {
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+	}
+	if rows == nil {
+		rows = []model.RoomReadCursor{}
+	}
+	return rows, nil
 }
 
 // Edit updates a message's content, broadcasts the change, then enqueues async mutate.
