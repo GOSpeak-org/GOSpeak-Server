@@ -1869,9 +1869,7 @@ func TestListUnreadCursors_IncludesRealUnreadCount(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want 1", len(rows))
 	}
-	if rows[0].UnreadCount != 3 {
-		t.Fatalf("unread_count = %d, want 3 (exclude own message)", rows[0].UnreadCount)
-	}
+	assertUnreadCount(t, rows[0].UnreadCount, 3)
 }
 
 // TestListUnreadCursors_ZeroWhenNoNewMessages 断言无新消息时未读数为 0。
@@ -1889,9 +1887,7 @@ func TestListUnreadCursors_ZeroWhenNoNewMessages(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want 1", len(rows))
 	}
-	if rows[0].UnreadCount != 0 {
-		t.Fatalf("unread_count = %d, want 0", rows[0].UnreadCount)
-	}
+	assertUnreadCount(t, rows[0].UnreadCount, 0)
 }
 
 // TestListUnreadCursors_ExcludesDeletedMessages 断言软删除消息不计入未读。
@@ -1923,7 +1919,178 @@ func TestListUnreadCursors_ExcludesDeletedMessages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListUnreadCursors: %v", err)
 	}
-	if len(rows) != 1 || rows[0].UnreadCount != 1 {
-		t.Fatalf("rows = %+v, want 1 row with unread_count 1 (deleted excluded)", rows)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	assertUnreadCount(t, rows[0].UnreadCount, 1)
+}
+
+// assertUnreadCount 断言未读计数指针非 nil 且等于 want。
+// UnreadCount 是 *int64（nil 表示「计数未知」，见 R2-3），故不能直接与整数比较。
+func assertUnreadCount(t *testing.T, got *int64, want int64) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("unread_count = nil (unknown), want %d", want)
+	}
+	if *got != want {
+		t.Fatalf("unread_count = %d, want %d", *got, want)
+	}
+}
+
+// ─── t43（R2-1 / R2-2）：service 层真实路径探针 ───
+//
+// 这两条用例刻意走完整调用链（Send → job payload → PersistFromJob → 查库 →
+// ListSinceHistory / MarkRoomRead → 查游标），而不是在仓储层直接传参。
+// 原因：R2-1 与 R2-2 的缺陷特征都是「测试绿但功能不生效」——仓储层测试
+// 直接构造 row 或传显式时间戳，正好绕过了出问题的装配代码。
+
+// TestSendPersistsClientNonceThroughJobPath 覆盖 R2-1：
+// Send 带 nonce → 走 job 队列 → PersistFromJob 落库 → 查库 ClientNonce 等于原值，
+// 且 ListSinceHistory 返回的 DTO.client_nonce 也等于原值（前端双键去重依赖它）。
+func TestSendPersistsClientNonceThroughJobPath(t *testing.T) {
+	svc, bus, queue, _, textUUID := setupMessageServiceTest(t)
+	// 关键：wire bus + queue，让 Send 走「广播 + 入队异步持久化」的真实主路径，
+	// 而不是走 syncWriteAllowed 的同步兜底分支。
+	svc.SetEventBus(bus)
+	svc.SetJobQueue(queue)
+
+	const nonce = "nonce-r2-1-probe"
+	dto, err := svc.Send(textUUID, MessageActor{Identity: "alice", UserUUID: "uuid-alice"}, "hello", "", nonce, nil)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if dto.ClientNonce != nonce {
+		t.Fatalf("Send DTO.ClientNonce = %q, want %q", dto.ClientNonce, nonce)
+	}
+
+	// 取出 Send 投递的 job payload，走真实的 PersistFromJob。
+	// 注意：本函数内 bus 是 *fakeBus 变量，遮蔽了 bus 包名，故不写类型字面量。
+	queue.mu.Lock()
+	jobCount := len(queue.jobs)
+	var jobPayload []byte
+	if jobCount > 0 {
+		jobPayload = queue.jobs[jobCount-1].Payload
+	}
+	queue.mu.Unlock()
+	if jobCount == 0 {
+		t.Fatal("Send did not enqueue a persist job")
+	}
+	if err := svc.PersistFromJob(jobPayload); err != nil {
+		t.Fatalf("PersistFromJob: %v", err)
+	}
+
+	// 直接查库断言 client_nonce 已落库。
+	stored, err := svc.msgRepo.GetByUUID(dto.UUID)
+	if err != nil {
+		t.Fatalf("GetByUUID: %v", err)
+	}
+	if stored.ClientNonce != nonce {
+		t.Fatalf("persisted ClientNonce = %q, want %q (R2-1: job path must write client_nonce)",
+			stored.ClientNonce, nonce)
+	}
+
+	// ListSinceHistory 是前端双键去重真正依赖的字段来源。
+	since := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	items, _, err := svc.ListSinceHistory(textUUID, MessageActor{Identity: "alice", UserUUID: "uuid-alice"}, since, 100, "")
+	if err != nil {
+		t.Fatalf("ListSinceHistory: %v", err)
+	}
+	var found *MessageDTO
+	for i := range items {
+		if items[i].UUID == dto.UUID {
+			found = &items[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("message %s not found in ListSinceHistory result", dto.UUID)
+	}
+	if found.ClientNonce != nonce {
+		t.Fatalf("ListSinceHistory DTO.ClientNonce = %q, want %q (frontend dual-key dedup depends on this)",
+			found.ClientNonce, nonce)
+	}
+}
+
+// TestMarkRoomReadMonotonicByMessageTime 覆盖 R2-2：
+// A 标记较新消息 → B 标记较旧消息 → 游标仍是较新那条，且 unread_count 不因此变大。
+//
+// 这条必须在 service 层跑：旧实现固定传 time.Now()，仓储层 CASE 恒取新值，
+// 所以只有走 MarkRoomRead 才能暴露「后到的旧消息把游标回退」。
+func TestMarkRoomReadMonotonicByMessageTime(t *testing.T) {
+	svc, db, roomUUID, _ := setupMarkRoomReadTest(t)
+
+	// 构造两条真实消息：older 早于 newer。
+	base := time.Now().UTC().Add(-time.Hour)
+	seed := func(uuid string, at time.Time) {
+		t.Helper()
+		if err := db.Create(&model.Message{
+			UUID: uuid, RoomUUID: roomUUID, AuthorID: "other", AuthorUUID: "other",
+			Content: "c", ConversationType: model.ConversationTypeRoom, CreatedAt: at,
+		}).Error; err != nil {
+			t.Fatalf("seed %s: %v", uuid, err)
+		}
+	}
+	seed("r2-2-older", base.Add(1*time.Minute))
+	seed("r2-2-newer", base.Add(10*time.Minute))
+
+	// A 端：标记较新的消息。
+	if err := svc.MarkRoomRead("user-1", roomUUID, "r2-2-newer"); err != nil {
+		t.Fatalf("MarkRoomRead newer: %v", err)
+	}
+	// 模拟网络延迟后，B 端迟到的请求标记**更早**的消息。
+	time.Sleep(10 * time.Millisecond)
+	if err := svc.MarkRoomRead("user-1", roomUUID, "r2-2-older"); err != nil {
+		t.Fatalf("MarkRoomRead older: %v", err)
+	}
+
+	// 游标必须仍是较新的那条（旧实现这里会落成 r2-2-older）。
+	got, err := svc.readCursorRepo.Get("user-1", roomUUID)
+	if err != nil {
+		t.Fatalf("Get cursor: %v", err)
+	}
+	if got.LastReadMessageUUID != "r2-2-newer" {
+		t.Fatalf("cursor rolled back: LastReadMessageUUID = %q, want r2-2-newer (R2-2: monotonicity must be by message time, not report time)",
+			got.LastReadMessageUUID)
+	}
+
+	// unread_count 的口径校验：水位是 r2-2-newer 的 created_at（1 小时前），
+	// 而 setupMarkRoomReadTest 种的 msg-in-room 是「当前时刻」，晚于水位，
+	// 故未读数为 1。关键是**回退后的值不得比回退前更大**——若游标被旧消息
+	// 覆盖成 r2-2-older（更早），水位前移会让 msg-in-room 之外还多出
+	// r2-2-newer，未读变成 2。用 1 这个精确值同时钉住「游标没回退」。
+	rows, err := svc.ListUnreadCursors("user-1")
+	if err != nil {
+		t.Fatalf("ListUnreadCursors: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	assertUnreadCount(t, rows[0].UnreadCount, 1)
+}
+
+// TestListUnreadCursors_UnknownCountIsNilNotZero 覆盖 R2-3：
+// 计数查询失败时 UnreadCount 必须是 nil（未知），不能落 0（权威「已读完」）。
+// 否则前端会把本地未读静默抹掉。
+func TestListUnreadCursors_UnknownCountIsNilNotZero(t *testing.T) {
+	svc, db, roomUUID, msgUUID := setupMarkRoomReadTest(t)
+
+	if err := svc.MarkRoomRead("user-1", roomUUID, msgUUID); err != nil {
+		t.Fatalf("MarkRoomRead: %v", err)
+	}
+
+	// 让计数查询必然失败：把 messages 表改名，COUNT 会报 no such table。
+	if err := db.Migrator().RenameTable("messages", "messages_hidden"); err != nil {
+		t.Fatalf("rename table: %v", err)
+	}
+
+	rows, err := svc.ListUnreadCursors("user-1")
+	if err != nil {
+		t.Fatalf("ListUnreadCursors must not fail when count fails: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1 (cursor must still be returned)", len(rows))
+	}
+	if rows[0].UnreadCount != nil {
+		t.Fatalf("UnreadCount = %d, want nil (unknown must be distinguishable from authoritative 0)", *rows[0].UnreadCount)
 	}
 }

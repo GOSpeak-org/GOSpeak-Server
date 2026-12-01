@@ -223,7 +223,11 @@ type unreadCursorItem struct {
 	LastReadAt          time.Time `json:"last_read_at"`
 	// UnreadCount 是该用户在该房间的真实未读数（服务端算好）。
 	// 客户端用它覆盖本地计数，避免「有游标就清零」把断线期间的未读抹掉（R3-1）。
-	UnreadCount int64 `json:"unread_count"`
+	//
+	// 指针 + omitempty：计数查询失败时不下发该字段，客户端据此走「保留本地值」
+	// 分支；若用 int64 会输出 0，而 0 是权威的「已读完」语义，会把本地未读
+	// 静默抹掉（R2-3）。
+	UnreadCount *int64 `json:"unread_count,omitempty"`
 }
 
 // MarkRead 推进「用户 × 房间」已读游标。

@@ -37,9 +37,26 @@ var roomReadCursorConflictColumns = []clause.Column{
 // 条件覆盖：仅当本次 last_read_at >= 已存 last_read_at 才更新游标字段；updated_at
 // 恒刷新（它表示「该行最近被写过」，与游标新旧无关）。
 //
-// 同刻取舍：用 `>=` 而非 `>`，即 last_read_at 相同时后写生效。同一时刻的不同
-// message_uuid 无法比较先后，让后写覆盖可避免游标卡在第一条；这也与「同一
-// (user, room) 连续上报只保留一行」的幂等语义一致。
+// 同刻取舍（**已明确选择 (a)：保留 >=，接受同刻后写覆盖**）：
+//
+// 条件用 `>=` 而非 `>`，即 last_read_at **完全相等**时后写生效，与消息真实
+// 先后无关。实测三种情形：
+//   - 同刻，先写较晚消息再写较早消息 → 落成较早消息（**会回退**）
+//   - 同刻，先写较早消息再写较晚消息 → 落成较晚消息（符合预期）
+//   - 亚毫秒差（SQLite 保留 ns，晚 500µs）→ 落成较晚消息（不回退）
+//
+// **这不是纯理论边界**：方言精度不同——MySQL 经 gorm mysql driver 默认
+// DefaultDatetimePrecision=3，即 datetime(3) 毫秒精度，所以「同一毫秒内创建的
+// 两条消息」在 MySQL 上就是同刻，高并发房间可能出现；SQLite 以文本存 datetime
+// 保留纳秒，同刻窗口极窄。
+//
+// 为什么不选方案 (b)（同刻用 id 做二级比较）：需要给 room_read_cursors 增加
+// last_read_message_id 列（迁移 + Upsert 签名 + 全部测试），而触发条件是
+// 「两条消息同一毫秒创建」且「两端的 mark-read 请求恰好逆序到达」，窗口极窄。
+// 当前以最小改动保证「跨秒级乱序不回退」这一主场景正确，同刻的极端情形作为
+// 已知上限接受，行为由 TestRoomReadCursorUpsertSameTimestampTieBreak 钉死。
+// 若将来确需根治：加 last_read_message_id 列，把 CASE 改为
+// `excluded.last_read_at > 已存值 OR (相等 AND excluded.last_read_message_id > 已存 id)`。
 //
 // 方言差异：PostgreSQL/SQLite 用 `excluded` 伪表引用待插入行；MySQL 的
 // ON DUPLICATE KEY UPDATE **不支持 excluded**（用它会直接语法报错），需改用

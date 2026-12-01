@@ -42,7 +42,10 @@ func (s *MessageService) PersistFromJob(payload []byte) error {
 		UUID: data.UUID, RoomUUID: data.RoomUUID, AuthorID: data.AuthorID,
 		AuthorUUID: data.AuthorUUID,
 		Content:    data.Content, ReplyTo: data.ReplyTo,
-		CreatedAt: data.CreatedAt, UpdatedAt: data.CreatedAt,
+		// client_nonce 必须落库（R2-1）：这是异步持久化的主路径，漏写会让
+		// 双键去重在补拉时完全失效。
+		ClientNonce: data.ClientNonce,
+		CreatedAt:   data.CreatedAt, UpdatedAt: data.CreatedAt,
 	}
 	if err := s.msgRepo.Create(m); err != nil {
 		// 并发兜底写入时唯一键冲突：按已存在处理。

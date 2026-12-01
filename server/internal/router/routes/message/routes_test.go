@@ -3,6 +3,7 @@ package message
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -554,4 +555,119 @@ func TestSinceRouteValidatesParams(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ─── t43（R2-5）：handler 层 unread_count 断言 ───
+
+// TestUnreadCountInResponse 覆盖 R2-5：/messages/unread 的响应必须带正确的
+// unread_count（JSON number 解出来是 float64，需按类型断言）。
+func TestUnreadCountInResponse(t *testing.T) {
+	env := newUnreadTestEnv(t)
+	const unreadPath = "/message/messages/unread"
+	const markPath = "/message/messages/mark-read"
+
+	resp, status := env.postWithStatus(t, env.userUUID, markPath,
+		map[string]string{"room_uuid": env.room.UUID, "message_uuid": env.msgUUID})
+	if status != http.StatusOK || messageResponseCode(resp) != 0 {
+		t.Fatalf("mark-read failed: status=%d resp=%v", status, resp)
+	}
+
+	// 无新消息时 unread_count 应为权威的 0。
+	resp, status = env.postWithStatus(t, env.userUUID, unreadPath, map[string]string{})
+	if status != http.StatusOK || messageResponseCode(resp) != 0 {
+		t.Fatalf("unread failed: status=%d resp=%v", status, resp)
+	}
+	items := unreadItems(t, resp)
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	if got := unreadCountOf(t, items[0]); got != 0 {
+		t.Fatalf("unread_count = %d, want 0 (authoritative zero)", got)
+	}
+
+	// 同房间再造 2 条他人消息（晚于游标消息），unread_count 应为 2。
+	var cursorMsg model.Message
+	if err := env.db.Where("uuid = ?", env.msgUUID).First(&cursorMsg).Error; err != nil {
+		t.Fatalf("load cursor message: %v", err)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := env.db.Create(&model.Message{
+			UUID: fmt.Sprintf("unread-seed-%d", i), RoomUUID: env.room.UUID,
+			AuthorID: "other", AuthorUUID: "other", Content: "hi",
+			ConversationType: model.ConversationTypeRoom,
+			CreatedAt:        cursorMsg.CreatedAt.Add(time.Duration(i) * time.Minute),
+		}).Error; err != nil {
+			t.Fatalf("seed unread %d: %v", i, err)
+		}
+	}
+
+	resp, _ = env.postWithStatus(t, env.userUUID, unreadPath, map[string]string{})
+	items = unreadItems(t, resp)
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	if got := unreadCountOf(t, items[0]); got != 2 {
+		t.Fatalf("unread_count = %d, want 2", got)
+	}
+}
+
+// TestUnreadCountOmittedWhenUnknown 覆盖 R2-3 的协议侧：计数不可用时
+// unread_count 这个 key 必须不存在（omitempty + nil 指针），前端据此保留本地值。
+func TestUnreadCountOmittedWhenUnknown(t *testing.T) {
+	env := newUnreadTestEnv(t)
+
+	env.post(t, env.userUUID, "/message/messages/mark-read",
+		map[string]string{"room_uuid": env.room.UUID, "message_uuid": env.msgUUID})
+
+	if err := env.db.Migrator().RenameTable("messages", "messages_hidden"); err != nil {
+		t.Fatalf("rename table: %v", err)
+	}
+
+	resp, status := env.postWithStatus(t, env.userUUID, "/message/messages/unread", map[string]string{})
+	if status != http.StatusOK || messageResponseCode(resp) != 0 {
+		t.Fatalf("unread must still succeed when count fails: status=%d resp=%v", status, resp)
+	}
+	items := unreadItems(t, resp)
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1 (cursor still returned)", len(items))
+	}
+	if v, exists := items[0]["unread_count"]; exists {
+		t.Fatalf("unread_count must be omitted when unknown, got %v", v)
+	}
+}
+
+// unreadItems 取出 unread 响应的 data.items。
+func unreadItems(t *testing.T, resp map[string]interface{}) []map[string]interface{} {
+	t.Helper()
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("data is not an object: %#v", resp["data"])
+	}
+	raw, ok := data["items"].([]interface{})
+	if !ok {
+		t.Fatalf("data.items is not an array: %#v", data["items"])
+	}
+	out := make([]map[string]interface{}, 0, len(raw))
+	for _, it := range raw {
+		m, ok := it.(map[string]interface{})
+		if !ok {
+			t.Fatalf("item is not an object: %#v", it)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// unreadCountOf 从响应项取 unread_count（JSON number → float64）。
+func unreadCountOf(t *testing.T, item map[string]interface{}) int {
+	t.Helper()
+	v, ok := item["unread_count"]
+	if !ok {
+		t.Fatalf("unread_count missing from item: %#v", item)
+	}
+	f, ok := v.(float64)
+	if !ok {
+		t.Fatalf("unread_count is not a JSON number: %#v (%T)", v, v)
+	}
+	return int(f)
 }
