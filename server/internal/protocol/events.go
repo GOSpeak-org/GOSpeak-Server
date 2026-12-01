@@ -50,6 +50,12 @@ const (
 
 	EventSFUProviderChanged = "sfu:provider-changed"
 
+	// message:send 是上行发消息请求。成功 ACK 的 data 为空（Catalog 里
+	// AckData = ""），只表示「服务端已受理」：鉴权、限流与入队通过而已，
+	// 既不代表消息已落库，也不代表已送达其他端。
+	// 消息落库这一事实**只能**由 message:created 表达；客户端必须以
+	// message:created（或按 client_nonce 补拉）确认落库，不得以 ACK 成功
+	// 作为「已送达」依据。
 	EventMessageSend    = "message:send"
 	EventMessageEdit    = "message:edit"
 	EventMessageDelete  = "message:delete"
@@ -250,6 +256,10 @@ var Catalog = []Event{
 
 	{Name: EventSFUProviderChanged, Dir: DirServerToClient, Payload: "SFUProviderChangedPayload"},
 
+	// message:send：Ack=true 且 AckData="" —— 成功 ACK 不带任何业务 data，
+	// 语义边界为「服务端已受理」。落库事实由下面的 message:created 表达
+	// （DirServerToClient + MessageDTO，含 client_nonce 供发送端对账）；
+	// 客户端不得把 ACK 成功当作已送达。
 	{Name: EventMessageSend, Dir: DirClientToServer, Ack: true, Payload: "MessageSendPayload",
 		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
 	{Name: EventMessageEdit, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload",
@@ -260,6 +270,9 @@ var Catalog = []Event{
 		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
 	{Name: EventMessageUnreact, Dir: DirClientToServer, Ack: true, Payload: "MessageMutatePayload",
 		AckError: "AckError", AckErrorIn: AckErrorInEnvelope},
+	// message:created 是消息落库的唯一事实来源（服务端落库后广播），
+	// 携带完整 MessageDTO（含 client_nonce，供发送端把乐观气泡换成真实消息）。
+	// 与 message:send 的 ACK 语义互不替代：ACK 只表示已受理。
 	{Name: EventMessageCreated, Dir: DirServerToClient, Payload: "MessageDTO"},
 	{Name: EventMessageUpdated, Dir: DirServerToClient, Payload: "MessageDTO"},
 	{Name: EventMessageDeleted, Dir: DirServerToClient, Payload: "MessageDTO"},
