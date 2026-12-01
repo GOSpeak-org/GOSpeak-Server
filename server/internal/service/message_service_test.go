@@ -1799,23 +1799,32 @@ func TestMarkRoomRead_AcceptsValidMessage(t *testing.T) {
 	}
 }
 
-// TestMarkRoomRead_EmptyMessageUUIDSkipsOwnershipCheck 断言空 message_uuid
-// 表示「只标记房间已读」，跳过归属校验直接落库（游标值为空串）。
-func TestMarkRoomRead_EmptyMessageUUIDSkipsOwnershipCheck(t *testing.T) {
+// TestMarkRoomRead_RejectsEmptyMessageUUID 断言空 message_uuid 被拒绝。
+//
+// 历史上 service 曾有「空值 = 只标记房间已读」的宽松分支，但 handler 的
+// `MessageUUID binding:"required"` 让它在 HTTP 路径下永远走不到，且会把
+// last_read_message_uuid 写成空串污染跨端未读计算。该分支已删除，这里把
+// 「message_uuid 必填」这一单一契约钉死，防止宽松语义被重新引入。
+func TestMarkRoomRead_RejectsEmptyMessageUUID(t *testing.T) {
 	svc, db, roomUUID, _ := setupMarkRoomReadTest(t)
 
-	if err := svc.MarkRoomRead("user-1", roomUUID, ""); err != nil {
-		t.Fatalf("MarkRoomRead with empty message_uuid must succeed, got: %v", err)
+	err := svc.MarkRoomRead("user-1", roomUUID, "")
+	if err == nil {
+		t.Fatal("expected error for empty message_uuid")
+	}
+	appErr, ok := err.(*pkg.AppError)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *pkg.AppError", err, err)
+	}
+	if appErr.Code != pkg.INVALID_PARAMS {
+		t.Fatalf("code = %d, want INVALID_PARAMS(%d)", appErr.Code, pkg.INVALID_PARAMS)
 	}
 
-	var rows []model.RoomReadCursor
-	if err := db.Where("user_uuid = ? AND room_uuid = ?", "user-1", roomUUID).Find(&rows).Error; err != nil {
-		t.Fatalf("query cursor: %v", err)
+	var n int64
+	if err := db.Model(&model.RoomReadCursor{}).Count(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
 	}
-	if len(rows) != 1 {
-		t.Fatalf("cursor rows = %d, want 1", len(rows))
-	}
-	if rows[0].LastReadMessageUUID != "" {
-		t.Fatalf("last_read_message_uuid = %q, want empty", rows[0].LastReadMessageUUID)
+	if n != 0 {
+		t.Fatalf("cursor rows = %d, want 0 (empty uuid must not be written)", n)
 	}
 }
