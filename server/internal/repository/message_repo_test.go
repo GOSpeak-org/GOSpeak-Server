@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -81,5 +82,177 @@ func TestEnsureMentions_Idempotent(t *testing.T) {
 	}
 	if count != 2 {
 		t.Fatalf("expected 2 mentions after idempotent insert, got %d", count)
+	}
+}
+
+// ─── Task 13：时间游标增量拉取 ListSince ───
+//
+// 注意：setupMsgDB 用共享内存库（file:msg_test?mode=memory&cache=shared），
+// 同一进程内所有用例看到同一份数据。因此每个用例必须用**独立房间名**
+// 隔离，否则会读到别的用例种下的消息。
+
+func TestMessageRepoListSinceExcludesBoundary(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+	const room = "since-boundary-room"
+	t0 := time.Now().UTC().Add(-time.Hour)
+
+	seed := func(uuid string, at time.Time) {
+		t.Helper()
+		if err := db.Create(&model.Message{
+			UUID: uuid, RoomUUID: room, AuthorID: "a", Content: "c", CreatedAt: at,
+		}).Error; err != nil {
+			t.Fatalf("seed %s: %v", uuid, err)
+		}
+	}
+	seed("since-b-m0", t0)                  // 恰好落在边界上
+	seed("since-b-m1", t0.Add(time.Minute)) // 边界之后
+
+	rows, _, err := repo.ListSince(room, t0, 100)
+	if err != nil {
+		t.Fatalf("ListSince: %v", err)
+	}
+	if len(rows) != 1 || rows[0].UUID != "since-b-m1" {
+		t.Fatalf("rows = %+v, want only since-b-m1 (boundary excluded)", rows)
+	}
+}
+
+func TestMessageRepoListSinceOrderAsc(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+	const room = "since-order-room"
+	t0 := time.Now().UTC().Add(-time.Hour)
+
+	for i, uuid := range []string{"since-o-m1", "since-o-m2", "since-o-m3"} {
+		if err := db.Create(&model.Message{
+			UUID: uuid, RoomUUID: room, AuthorID: "a", Content: "c",
+			CreatedAt: t0.Add(time.Duration(i+1) * time.Minute),
+		}).Error; err != nil {
+			t.Fatalf("seed %s: %v", uuid, err)
+		}
+	}
+
+	rows, hasMore, err := repo.ListSince(room, t0, 100)
+	if err != nil {
+		t.Fatalf("ListSince: %v", err)
+	}
+	if hasMore {
+		t.Fatal("hasMore = true, want false")
+	}
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	for i, want := range []string{"since-o-m1", "since-o-m2", "since-o-m3"} {
+		if rows[i].UUID != want {
+			t.Fatalf("rows[%d].UUID = %q, want %q (ASC order)", i, rows[i].UUID, want)
+		}
+	}
+}
+
+func TestMessageRepoListSinceHasMore(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+	const room = "since-hasmore-room"
+	t0 := time.Now().UTC().Add(-time.Hour)
+
+	for i := 0; i < 5; i++ {
+		if err := db.Create(&model.Message{
+			UUID: fmt.Sprintf("since-h-m%d", i), RoomUUID: room, AuthorID: "a", Content: "c",
+			CreatedAt: t0.Add(time.Duration(i+1) * time.Second),
+		}).Error; err != nil {
+			t.Fatalf("seed m%d: %v", i, err)
+		}
+	}
+
+	rows, hasMore, err := repo.ListSince(room, t0, 2)
+	if err != nil {
+		t.Fatalf("ListSince: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (limit)", len(rows))
+	}
+	if !hasMore {
+		t.Fatal("hasMore = false, want true with 5 rows and limit 2")
+	}
+	if rows[0].UUID != "since-h-m0" || rows[1].UUID != "since-h-m1" {
+		t.Fatalf("first page = [%s %s], want [since-h-m0 since-h-m1]", rows[0].UUID, rows[1].UUID)
+	}
+}
+
+func TestMessageRepoListSinceLimitClamp(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+	const room = "since-clamp-room"
+	t0 := time.Now().UTC().Add(-time.Hour)
+
+	const total = 205
+	rows := make([]model.Message, 0, total)
+	for i := 0; i < total; i++ {
+		rows = append(rows, model.Message{
+			UUID: fmt.Sprintf("since-c-m%03d", i), RoomUUID: room, AuthorID: "a", Content: "c",
+			CreatedAt: t0.Add(time.Duration(i+1) * time.Second),
+		})
+	}
+	if err := db.CreateInBatches(&rows, 100).Error; err != nil {
+		t.Fatalf("seed messages: %v", err)
+	}
+
+	// limit > 200 → 钳到 200。
+	got, hasMore, err := repo.ListSince(room, t0, 999)
+	if err != nil {
+		t.Fatalf("ListSince(999): %v", err)
+	}
+	if len(got) != 200 {
+		t.Fatalf("limit 999 returned %d rows, want 200 (clamped)", len(got))
+	}
+	if !hasMore {
+		t.Fatal("hasMore = false, want true with 205 rows and clamped limit 200")
+	}
+
+	// limit <= 0 → 默认 100。
+	got, hasMore, err = repo.ListSince(room, t0, 0)
+	if err != nil {
+		t.Fatalf("ListSince(0): %v", err)
+	}
+	if len(got) != 100 {
+		t.Fatalf("limit 0 returned %d rows, want 100 (default)", len(got))
+	}
+	if !hasMore {
+		t.Fatal("hasMore = false, want true with 205 rows and default limit 100")
+	}
+
+	// limit = 1 → 下界生效。
+	got, _, err = repo.ListSince(room, t0, 1)
+	if err != nil {
+		t.Fatalf("ListSince(1): %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("limit 1 returned %d rows, want 1", len(got))
+	}
+}
+
+func TestMessageRepoListSinceScopedToRoom(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+	t0 := time.Now().UTC().Add(-time.Hour)
+
+	for _, seed := range []struct{ uuid, room string }{
+		{"since-scope-r1", "since-scope-room-1"},
+		{"since-scope-r2", "since-scope-room-2"},
+	} {
+		if err := db.Create(&model.Message{
+			UUID: seed.uuid, RoomUUID: seed.room, AuthorID: "a", Content: "c",
+			CreatedAt: t0.Add(time.Minute),
+		}).Error; err != nil {
+			t.Fatalf("seed %s: %v", seed.uuid, err)
+		}
+	}
+
+	rows, _, err := repo.ListSince("since-scope-room-1", t0, 100)
+	if err != nil {
+		t.Fatalf("ListSince: %v", err)
+	}
+	if len(rows) != 1 || rows[0].UUID != "since-scope-r1" {
+		t.Fatalf("rows = %+v, want only since-scope-r1", rows)
 	}
 }

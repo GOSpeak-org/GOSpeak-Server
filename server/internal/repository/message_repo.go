@@ -94,6 +94,37 @@ func (r *MessageRepository) listBefore(q *gorm.DB, beforeUUID string, limit int)
 	return rows, hasMore, nil
 }
 
+// ListSince 按时间游标拉取房间消息增量（断线重连补齐缺口用）。
+//
+// 语义：只返回 created_at 严格大于 since 的消息 —— 边界本身排除，避免
+// 客户端用「最后一条已收消息的时间」作为游标时重复收到同一条。
+// 排序 created_at ASC, id ASC：与 ListBefore 的翻页方向相反，增量按时间
+// 正序推进，客户端可直接追加到本地列表尾部。
+// 查询走 idx_msg_room_created(room_uuid, created_at) 复合索引。
+// limit 钳制到 [1,200]，<=0 取默认 100；取 limit+1 判 hasMore。
+func (r *MessageRepository) ListSince(roomUUID string, since time.Time, limit int) ([]model.Message, bool, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var rows []model.Message
+	err := r.db.Model(&model.Message{}).
+		Where("room_uuid = ? AND created_at > ?", roomUUID, since).
+		Order("created_at ASC").Order("id ASC").
+		Limit(limit + 1).
+		Find(&rows).Error
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	return rows, hasMore, nil
+}
+
 func (r *MessageRepository) AddReaction(re *model.MessageReaction) error {
 	return r.db.Where(model.MessageReaction{
 		MessageUUID: re.MessageUUID,
