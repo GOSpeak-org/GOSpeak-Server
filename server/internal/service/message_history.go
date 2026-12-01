@@ -1,6 +1,9 @@
 package service
 
 import (
+	"strings"
+	"time"
+
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 )
@@ -62,6 +65,60 @@ func (s *MessageService) ListHistory(roomUUID string, actor MessageActor, before
 	s.enrichAuthorInfo(items)
 
 	return items, more, nextBefore, nil
+}
+
+// ListSinceHistory 按时间游标返回房间消息增量（断线重连补齐缺口用）。
+//
+// since 必须是 RFC3339 时间串，且不得晚于当前时间（客户端时钟漂移或伪造未来
+// 游标会永久拉不到消息，直接判参数错误比静默返回空更安全）。
+// 返回 items（created_at ASC）、hasMore 与 error。
+func (s *MessageService) ListSinceHistory(roomUUID string, actor MessageActor, sinceRFC3339 string, limit int, password string) (items []MessageDTO, hasMore bool, err error) {
+	since, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(sinceRFC3339))
+	if parseErr != nil {
+		return nil, false, pkg.NewAppError(pkg.INVALID_PARAMS, "invalid since")
+	}
+	if since.After(time.Now()) {
+		return nil, false, pkg.NewAppError(pkg.INVALID_PARAMS, "invalid since")
+	}
+
+	room, roomErr := s.roomRepo.GetByUUID(roomUUID)
+	if roomErr != nil {
+		return nil, false, pkg.NewAppError(pkg.NOT_FOUND, "room not found")
+	}
+	if model.NormalizeRoomType(room.Type) != model.RoomTypeText {
+		return nil, false, pkg.NewAppError(pkg.FORBIDDEN, "not a text room")
+	}
+	if err := s.requireRoomAccess(room, actor, password); err != nil {
+		return nil, false, err
+	}
+
+	rows, more, repoErr := s.msgRepo.ListSince(roomUUID, since, limit)
+	if repoErr != nil {
+		return nil, false, pkg.NewAppError(pkg.INTERNAL_ERROR, repoErr.Error())
+	}
+
+	items = make([]MessageDTO, len(rows))
+	for i, m := range rows {
+		deleted := m.DeletedAt.Valid
+		content := m.Content
+		if deleted {
+			content = ""
+		}
+		items[i] = MessageDTO{
+			UUID:       m.UUID,
+			RoomUUID:   m.RoomUUID,
+			AuthorID:   m.AuthorID,
+			AuthorUUID: m.AuthorUUID,
+			Content:    content,
+			ReplyTo:    m.ReplyTo,
+			EditedAt:   m.EditedAt,
+			Deleted:    deleted,
+			CreatedAt:  m.CreatedAt,
+		}
+	}
+	s.enrichMentions(items)
+	s.enrichAuthorInfo(items)
+	return items, more, nil
 }
 
 // Search 返回文本房间内匹配 content 的最新消息，用于全文搜索 UI。

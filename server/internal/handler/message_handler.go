@@ -173,6 +173,48 @@ func (h *MessageHandler) React(c *gin.Context) {
 	pkg.Success(c, nil)
 }
 
+// Since 按时间游标拉取房间消息增量（断线重连补齐缺口）。
+// @Summary      按时间游标拉增量
+// @Description  返回某房间 created_at 严格大于 since 的消息（ASC），用于断线重连后补齐缺口
+// @Tags         消息
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      object{room_uuid=string,since=string,limit=int,password=string}  true  "增量参数"
+// @Success      200      {object}  pkg.Response
+// @Router       /room/messages/since [post]
+func (h *MessageHandler) Since(c *gin.Context) {
+	var req struct {
+		RoomUUID string `json:"room_uuid" binding:"required"`
+		Since    string `json:"since" binding:"required"`
+		Limit    int    `json:"limit"`
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.RoomUUID == "" || req.Since == "" {
+		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
+		return
+	}
+	actor, ok := messageActorFromContext(c)
+	if !ok {
+		pkg.Fail(c, pkg.INVALID_PARAMS, "not authenticated")
+		return
+	}
+	room, ok := h.roomOf(c, req.RoomUUID)
+	if !ok {
+		return
+	}
+	if !domainPermissionGranted(c, room.DomainUUID, permcode.PermMessageRead, h.domainSvc, h.permSvc) {
+		pkg.Fail(c, pkg.FORBIDDEN, "insufficient domain message permission")
+		return
+	}
+	items, hasMore, err := h.msgSvc.ListSinceHistory(req.RoomUUID, actor, req.Since, req.Limit, req.Password)
+	if err != nil {
+		pkg.HandleError(c, err)
+		return
+	}
+	pkg.Success(c, gin.H{"items": items, "has_more": hasMore})
+}
+
 // unreadCursorItem 是 /messages/unread 的单项响应形状。
 // 只暴露跨端未读计算所需的最小字段，不泄露 user_uuid / id 等内部标识。
 type unreadCursorItem struct {
