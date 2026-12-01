@@ -301,3 +301,85 @@ func TestMessageRepoListSinceEmptyResult(t *testing.T) {
 		t.Fatal("hasMore = true, want false when all messages are older than since")
 	}
 }
+
+func TestMessageRepo_GetByUUIDs(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+
+	// 空入参：必须返回**非 nil** 的空 map。调用方常直接 range 或赋值，
+	// 返回 nil 会让「无结果」与「查询失败」在类型上不可区分，也容易在
+	// 调用方触发 nil map 写入 panic（R4-3）。
+	empty, err := repo.GetByUUIDs(nil)
+	if err != nil {
+		t.Fatalf("GetByUUIDs(nil): %v", err)
+	}
+	if empty == nil {
+		t.Fatal("GetByUUIDs(nil) returned nil map, want non-nil empty map")
+	}
+	if len(empty) != 0 {
+		t.Fatalf("len = %d, want 0", len(empty))
+	}
+
+	// 空切片应与 nil 一致处理。
+	emptySlice, err := repo.GetByUUIDs([]string{})
+	if err != nil {
+		t.Fatalf("GetByUUIDs([]string{}): %v", err)
+	}
+	if emptySlice == nil {
+		t.Fatal("GetByUUIDs([]string{}) returned nil map, want non-nil empty map")
+	}
+
+	// 正常批量命中。
+	seed := func(uuid string) {
+		if err := db.Create(&model.Message{
+			UUID: uuid, RoomUUID: "room-1", AuthorID: "a", Content: "c-" + uuid,
+			CreatedAt: time.Now(),
+		}).Error; err != nil {
+			t.Fatalf("seed %s: %v", uuid, err)
+		}
+	}
+	seed("gbu-1")
+	seed("gbu-2")
+
+	got, err := repo.GetByUUIDs([]string{"gbu-1", "gbu-2"})
+	if err != nil {
+		t.Fatalf("GetByUUIDs: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len = %d, want 2", len(got))
+	}
+	if m := got["gbu-1"]; m == nil || m.Content != "c-gbu-1" {
+		t.Fatalf("got[gbu-1] = %+v, want content c-gbu-1", m)
+	}
+	if m := got["gbu-2"]; m == nil || m.Content != "c-gbu-2" {
+		t.Fatalf("got[gbu-2] = %+v, want content c-gbu-2", m)
+	}
+
+	// 未命中的 UUID 不得出现在返回 map 里——否则调用方会把「查无此消息」
+	// 当成存在，用零值 Message 去算游标水位（R4-3）。
+	mixed, err := repo.GetByUUIDs([]string{"gbu-1", "no-such-uuid"})
+	if err != nil {
+		t.Fatalf("GetByUUIDs mixed: %v", err)
+	}
+	if len(mixed) != 1 {
+		t.Fatalf("len = %d, want 1 (missing uuid must be absent)", len(mixed))
+	}
+	if _, ok := mixed["no-such-uuid"]; ok {
+		t.Fatal("missing uuid must not appear in result map")
+	}
+	if mixed["gbu-1"] == nil {
+		t.Fatal("hit uuid must still be present")
+	}
+
+	// 全部未命中：返回非 nil 空 map，而不是 nil。
+	none, err := repo.GetByUUIDs([]string{"nope-1", "nope-2"})
+	if err != nil {
+		t.Fatalf("GetByUUIDs all-miss: %v", err)
+	}
+	if none == nil {
+		t.Fatal("all-miss returned nil map, want non-nil empty map")
+	}
+	if len(none) != 0 {
+		t.Fatalf("len = %d, want 0 on all-miss", len(none))
+	}
+}
