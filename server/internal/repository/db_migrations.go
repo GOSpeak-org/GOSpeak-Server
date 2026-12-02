@@ -358,6 +358,10 @@ func autoMigrate() error {
 	if err := migrateMessageNonceUniqueIndex(getDB()); err != nil {
 		return err
 	}
+	// 新增 last_read_message_id 后回填存量游标，避免同刻二级比较把旧行当成空 id。
+	if err := migrateRoomReadCursorLastReadMessageID(getDB()); err != nil {
+		return err
+	}
 	if err := dropLegacyGuestSchema(getDB()); err != nil {
 		return err
 	}
@@ -378,6 +382,19 @@ func autoMigrate() error {
 		return err
 	}
 	return ensurePluginRequestLogUniqueIndex(getDB())
+}
+
+// migrateRoomReadCursorLastReadMessageID 回填存量游标行的 last_read_message_id。
+// AutoMigrate 负责新增列，这里只补历史数据；多条空行重复执行结果一致。
+func migrateRoomReadCursorLastReadMessageID(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable("room_read_cursors") {
+		return nil
+	}
+	if !db.Migrator().HasColumn(&model.RoomReadCursor{}, "last_read_message_id") {
+		return nil
+	}
+	return db.Exec("UPDATE room_read_cursors SET last_read_message_id = last_read_message_uuid " +
+		"WHERE last_read_message_id IS NULL OR last_read_message_id = ''").Error
 }
 
 // ensurePluginRequestLogUniqueIndex 为存量库补齐 plugin_request_logs 的复合唯一索引。

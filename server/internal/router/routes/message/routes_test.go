@@ -671,3 +671,74 @@ func unreadCountOf(t *testing.T, item map[string]interface{}) int {
 	}
 	return int(f)
 }
+
+// P1-4：/messages/unread 必须逐房间按域读权限过滤。
+// 用户同时持有「可读域」和「不可读域」的游标时只返回前者；
+// 完全无读权限的用户不能通过 unread 拿到任何游标。
+func TestUnreadFiltersRoomsByMessageReadPermission(t *testing.T) {
+	env := newUnreadTestEnv(t)
+	const unreadPath = "/message/messages/unread"
+	now := time.Now().UTC()
+	seedCursor := func(user, roomUUID, messageUUID string) {
+		t.Helper()
+		if err := env.db.Create(&model.RoomReadCursor{
+			UserUUID:            user,
+			RoomUUID:            roomUUID,
+			LastReadMessageUUID: messageUUID,
+			LastReadAt:          now,
+			UpdatedAt:           now,
+		}).Error; err != nil {
+			t.Fatalf("seed cursor for %s/%s: %v", user, roomUUID, err)
+		}
+	}
+
+	// 主域：member-1 是 member 角色，默认持有 PermMessageRead。
+	seedCursor("member-1", env.room.UUID, env.msgUUID)
+
+	// 第二个域：member-1 只有 no-read 角色，不得看到该房间游标。
+	blockedDomain := &model.Domain{Name: "BlockedDomain", OwnerUUID: "owner-2"}
+	if err := env.db.Create(blockedDomain).Error; err != nil {
+		t.Fatalf("seed blocked domain: %v", err)
+	}
+	if err := repository.SeedDefaultDomainRoles(env.db, blockedDomain.UUID); err != nil {
+		t.Fatalf("seed blocked roles: %v", err)
+	}
+	if err := repository.NewDomainRoleRepository(env.db).CreateRoleWithPermissions(
+		&model.DomainRole{DomainUUID: blockedDomain.UUID, Name: "no-read"}, nil,
+	); err != nil {
+		t.Fatalf("create blocked no-read role: %v", err)
+	}
+	if err := env.db.Create(&model.DomainMember{
+		DomainUUID: blockedDomain.UUID, UserUUID: "member-1", RoleName: "no-read",
+	}).Error; err != nil {
+		t.Fatalf("seed blocked membership: %v", err)
+	}
+	blockedRoom := &model.Room{Name: "blocked", DomainUUID: blockedDomain.UUID, Type: model.RoomTypeText}
+	if err := env.db.Create(blockedRoom).Error; err != nil {
+		t.Fatalf("seed blocked room: %v", err)
+	}
+	seedCursor("member-1", blockedRoom.UUID, "blocked-msg")
+
+	resp, status := env.postWithStatus(t, "member-1", unreadPath, map[string]string{})
+	if status != http.StatusOK {
+		t.Fatalf("unread status = %d, want 200: %v", status, resp)
+	}
+	items := unreadItems(t, resp)
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1 (only readable room): %#v", len(items), items)
+	}
+	if items[0]["room_uuid"] != env.room.UUID {
+		t.Fatalf("returned room = %v, want %s", items[0]["room_uuid"], env.room.UUID)
+	}
+
+	// noread-1 在主域是 no-read 角色，即使有游标也必须被过滤掉。
+	seedCursor("noread-1", env.room.UUID, env.msgUUID)
+	resp, status = env.postWithStatus(t, "noread-1", unreadPath, map[string]string{})
+	if status != http.StatusOK {
+		t.Fatalf("unread status = %d, want 200: %v", status, resp)
+	}
+	items = unreadItems(t, resp)
+	if len(items) != 0 {
+		t.Fatalf("unauthorized user items = %d, want 0: %#v", len(items), items)
+	}
+}
