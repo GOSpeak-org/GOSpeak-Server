@@ -23,6 +23,23 @@ func (r *MessageRepository) Create(msg *model.Message) error {
 	return r.db.Create(msg).Error
 }
 
+// WithTx 返回绑定指定事务的仓储副本，供 TxRunner.WithinTx 回调内使用。
+func (r *MessageRepository) WithTx(tx *gorm.DB) *MessageRepository {
+	return &MessageRepository{db: tx}
+}
+
+// CreateWithMentions 在同一事务里写消息与 @提及关系。
+// 旧实现先 Create 再 EnsureMentions，后者失败会留下「消息存在但 @关系丢失」的脏数据。
+func (r *MessageRepository) CreateWithMentions(msg *model.Message, mentions []model.MessageMention) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		repo := r.WithTx(tx)
+		if err := repo.Create(msg); err != nil {
+			return err
+		}
+		return repo.EnsureMentions(mentions)
+	})
+}
+
 // EnsureMentions 幂等写入 @提及关系，job 重放/兜底并发时不产生重复行。
 func (r *MessageRepository) EnsureMentions(mentions []model.MessageMention) error {
 	if len(mentions) == 0 {
@@ -40,13 +57,13 @@ func (r *MessageRepository) GetByUUID(uuid string) (*model.Message, error) {
 	return &m, err
 }
 
-// GetByRoomAndNonce 按 (room_uuid, client_nonce) 查一条已落库消息，用于
-// 发送幂等：客户端 ACK 丢失后重试时复用同一个 client_nonce，服务端据此判定
+// GetByRoomAndNonce 按 (room_uuid, author_uuid, client_nonce) 查一条已落库消息，
+// 用于发送幂等：客户端 ACK 丢失后重试时复用同一个 client_nonce，服务端据此判定
 // 「这条已经发过了」，直接返回原消息而不是再插一条（Review Focus 2）。
 //
-// 索引说明：`idx_msg_client_nonce` 是**单列**索引（model/message.go），
-// 查 (room_uuid, client_nonce) 会走 client_nonce 索引再回表过滤 room_uuid。
-// 非空 nonce 的选择性足够（一个 nonce 基本只对应一条消息），不必为此加复合索引。
+// 作者维度不可省：两个用户在同一房间用相同 nonce（自增序号 / 固定串 / 短随机碰撞）
+// 时，若只按 (room_uuid, client_nonce) 查，后发者会被吞掉并拿到他人的 DTO（P0-2）。
+// 唯一索引同样按 (room_uuid, author_uuid, client_nonce) 建立，空 nonce 不参与唯一性。
 //
 // 未命中返回 gorm.ErrRecordNotFound，由调用方判断是「首次发送」。
 //
@@ -54,10 +71,10 @@ func (r *MessageRepository) GetByUUID(uuid string) (*model.Message, error) {
 // 因此已软删的消息查不到 → 重试会重新插入一条，这是**正确**行为
 // （用户重试一条已被删除的消息，本就该重新发一条）。请勿为「让查重命中」
 // 而改成 Unscoped，那会把重试变成「返回一条已删除的消息」。
-func (r *MessageRepository) GetByRoomAndNonce(roomUUID, clientNonce string) (*model.Message, error) {
+func (r *MessageRepository) GetByRoomAndNonce(roomUUID, authorUUID, clientNonce string) (*model.Message, error) {
 	var m model.Message
 	err := r.db.
-		Where("room_uuid = ? AND client_nonce = ?", roomUUID, clientNonce).
+		Where("room_uuid = ? AND author_uuid = ? AND client_nonce = ?", roomUUID, authorUUID, clientNonce).
 		Order("created_at ASC").
 		First(&m).Error
 	if err != nil {

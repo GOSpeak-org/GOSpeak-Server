@@ -347,7 +347,15 @@ func autoMigrate() error {
 	if err := migrateDomainMemberUniqueIndex(getDB()); err != nil {
 		return err
 	}
+	// 存量重复 nonce 必须先去重，否则 AutoMigrate/建唯一索引会让启动失败。
+	if err := migrateMessageNonceUniqueIndex(getDB()); err != nil {
+		return err
+	}
 	if err := getDB().AutoMigrate(migrationModels()...); err != nil {
+		return err
+	}
+	// 新库在 AutoMigrate 建表后才能建出索引；旧库此时已是唯一索引，直接返回。
+	if err := migrateMessageNonceUniqueIndex(getDB()); err != nil {
 		return err
 	}
 	if err := dropLegacyGuestSchema(getDB()); err != nil {
@@ -653,6 +661,65 @@ const dedupeDomainMembersSQL = "DELETE FROM domain_members WHERE id NOT IN (" +
 
 // domainMemberUniqueIndexName 与 model.DomainMember 上的 uniqueIndex 名称保持一致。
 const domainMemberUniqueIndexName = "idx_domain_member"
+
+// messageNonceUniqueIndexName 是 (room_uuid, author_uuid, client_nonce) 的唯一索引名。
+// 作者维度是必须的：P0-2 允许不同用户在同一房间复用同一 nonce；
+// 空 nonce 由条件/生成列排除，不参与唯一性，避免存量无 nonce 消息互相冲突。
+const messageNonceUniqueIndexName = "idx_msg_room_author_nonce"
+
+// dedupeMessageNoncesSQL 按 (room_uuid, author_uuid, client_nonce) 保留最早一行。
+// 子查询外套派生表以兼容 MySQL。
+const dedupeMessageNoncesSQL = "DELETE FROM messages WHERE client_nonce <> '' AND id NOT IN (" +
+	"SELECT keep_id FROM (SELECT MIN(id) AS keep_id FROM messages WHERE client_nonce <> '' " +
+	"GROUP BY room_uuid, author_uuid, client_nonce) AS dedup)"
+
+// migrateMessageNonceUniqueIndex 为非空 client_nonce 建立作者级唯一索引。
+// 升级前先去重，避免存量重复 nonce 让 AutoMigrate/启动失败；
+// 新库在 AutoMigrate 之后再跑一次即可建出索引。
+func migrateMessageNonceUniqueIndex(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable("messages") {
+		return nil
+	}
+	exists, unique, err := indexState(db, "messages", messageNonceUniqueIndexName)
+	if err != nil {
+		return fmt.Errorf("migrate messages nonce unique index: %w", err)
+	}
+	if exists && unique {
+		return nil
+	}
+	if err := db.Exec(dedupeMessageNoncesSQL).Error; err != nil {
+		return fmt.Errorf("migrate messages nonce unique index: dedupe rows: %w", err)
+	}
+	if exists {
+		if err := dropIndexByName(db, "messages", messageNonceUniqueIndexName); err != nil {
+			return fmt.Errorf("migrate messages nonce unique index: drop legacy index: %w", err)
+		}
+	}
+	switch dbDialect(db) {
+	case "sqlite", "postgres":
+		stmt := "CREATE UNIQUE INDEX IF NOT EXISTS " + messageNonceUniqueIndexName +
+			" ON messages (room_uuid, author_uuid, client_nonce) WHERE client_nonce <> ''"
+		if err := db.Exec(stmt).Error; err != nil {
+			return fmt.Errorf("migrate messages nonce unique index: create index: %w", err)
+		}
+	case "mysql":
+		// MySQL 不支持部分索引；用生成列把空 nonce 归一成 NULL（唯一索引允许多个 NULL）。
+		if !db.Migrator().HasColumn(&model.Message{}, "nonce_unique") {
+			if err := db.Exec("ALTER TABLE messages ADD COLUMN nonce_unique varchar(64) " +
+				"GENERATED ALWAYS AS (NULLIF(client_nonce, '')) STORED").Error; err != nil {
+				return fmt.Errorf("migrate messages nonce unique index: add generated column: %w", err)
+			}
+		}
+		stmt := "CREATE UNIQUE INDEX " + messageNonceUniqueIndexName +
+			" ON messages (room_uuid, author_uuid, nonce_unique)"
+		if err := db.Exec(stmt).Error; err != nil {
+			return fmt.Errorf("migrate messages nonce unique index: create index: %w", err)
+		}
+	default:
+		return fmt.Errorf("migrate messages nonce unique index: unsupported database dialect %q", dbDialect(db))
+	}
+	return nil
+}
 
 // migrateDomainMemberUniqueIndex 为存量库把 domain_members 的
 // (domain_uuid, user_uuid) 普通索引升级为唯一索引。
