@@ -289,14 +289,28 @@ func (h *MessageHandler) Unread(c *gin.Context) {
 		pkg.HandleError(c, err)
 		return
 	}
-	items := make([]unreadCursorItem, len(rows))
-	for i, row := range rows {
-		items[i] = unreadCursorItem{
+	// P1-4：游标按房间逐条过滤，而不是全局放行/拒绝。
+	// 用户可能只对部分域有 PermMessageRead；房间查不到或无权限时静默跳过，
+	// 避免通过 unread 泄露其它房间的 last_read_message_uuid / unread_count。
+	items := make([]unreadCursorItem, 0, len(rows))
+	for _, row := range rows {
+		if h.roomSvc == nil {
+			pkg.Fail(c, pkg.INTERNAL_ERROR, "room service unavailable")
+			return
+		}
+		room, err := h.roomSvc.GetByUUID(row.RoomUUID)
+		if err != nil || room == nil {
+			continue
+		}
+		if !domainPermissionGranted(c, room.DomainUUID, permcode.PermMessageRead, h.domainSvc, h.permSvc) {
+			continue
+		}
+		items = append(items, unreadCursorItem{
 			RoomUUID:            row.RoomUUID,
 			LastReadMessageUUID: row.LastReadMessageUUID,
 			LastReadAt:          row.LastReadAt,
 			UnreadCount:         row.UnreadCount,
-		}
+		})
 	}
 	pkg.Success(c, gin.H{"items": items})
 }

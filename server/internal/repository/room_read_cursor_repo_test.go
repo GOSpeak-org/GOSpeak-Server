@@ -457,11 +457,8 @@ func TestRoomReadCursorListByUserIndex(t *testing.T) {
 	}
 }
 
-// TestRoomReadCursorUpsertSameTimestampTieBreak 把「同刻后写生效」这个取舍钉死（t43）。
-//
-// 仓储层条件用 >=，故 last_read_at 完全相等时由**写入顺序**决定结果，与消息
-// 真实先后无关。本用例显式覆盖会回退的那个方向，防止后人误以为单调性在同刻
-// 也成立。若将来改为按 id 二级比较，本用例的期望值需要同步更新。
+// TestRoomReadCursorUpsertSameTimestampTieBreak 钉住同刻场景的新行为：
+// last_read_at 相等时用 last_read_message_id 做二级比较，较旧消息即使后写也不得回退。
 func TestRoomReadCursorUpsertSameTimestampTieBreak(t *testing.T) {
 	db := openIndexMigrationTestDB(t)
 	if err := db.AutoMigrate(migrationModels()...); err != nil {
@@ -471,7 +468,7 @@ func TestRoomReadCursorUpsertSameTimestampTieBreak(t *testing.T) {
 
 	same := time.Now().UTC()
 
-	// 情形 A（会回退）：先写较晚消息，再写较早消息 → 落成较早。
+	// 情形 A：先写较晚消息，再写较早消息（同刻）→ 必须仍保留较晚消息。
 	if err := repo.Upsert("u-tie-a", "r1", "m-later", same); err != nil {
 		t.Fatalf("upsert m-later: %v", err)
 	}
@@ -482,12 +479,12 @@ func TestRoomReadCursorUpsertSameTimestampTieBreak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get A: %v", err)
 	}
-	if gotA.LastReadMessageUUID != "m-earlier" {
-		t.Fatalf("same-timestamp later write must win: got %q, want m-earlier (documented tradeoff: >= makes last writer win regardless of message order)",
+	if gotA.LastReadMessageUUID != "m-later" {
+		t.Fatalf("same-timestamp older message must not roll back cursor: got %q, want m-later",
 			gotA.LastReadMessageUUID)
 	}
 
-	// 情形 B（符合预期）：先写较早消息，再写较晚消息 → 落成较晚。
+	// 情形 B：先写较早消息，再写较晚消息（同刻）→ 正常推进到较晚消息。
 	if err := repo.Upsert("u-tie-b", "r1", "m-earlier", same); err != nil {
 		t.Fatalf("upsert m-earlier: %v", err)
 	}
@@ -528,5 +525,35 @@ func TestRoomReadCursorUpsertSubMillisecondAdvances(t *testing.T) {
 	}
 	if got.LastReadMessageUUID != "m-later" {
 		t.Fatalf("sub-millisecond later message must advance: got %q, want m-later", got.LastReadMessageUUID)
+	}
+}
+
+// P2-1：存量游标行在新增 last_read_message_id 列后必须回填，
+// 否则同刻二级比较会把旧行当成空 id。迁移必须可重复执行。
+func TestMigrateRoomReadCursorLastReadMessageID_BackfillsLegacyRows(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	stmts := []string{
+		"CREATE TABLE room_read_cursors (id integer PRIMARY KEY AUTOINCREMENT, user_uuid text, room_uuid text, last_read_message_uuid text, last_read_at datetime, created_at datetime, updated_at datetime)",
+		"INSERT INTO room_read_cursors (user_uuid, room_uuid, last_read_message_uuid, last_read_at) VALUES ('u1', 'r1', 'legacy-msg', '2026-01-01 00:00:00')",
+	}
+	for _, stmt := range stmts {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("setup %q: %v", stmt, err)
+		}
+	}
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := migrateRoomReadCursorLastReadMessageID(db); err != nil {
+			t.Fatalf("migration run %d: %v", i, err)
+		}
+	}
+	var row model.RoomReadCursor
+	if err := db.Where("user_uuid = ? AND room_uuid = ?", "u1", "r1").First(&row).Error; err != nil {
+		t.Fatalf("load migrated cursor: %v", err)
+	}
+	if row.LastReadMessageID != "legacy-msg" {
+		t.Fatalf("LastReadMessageID = %q, want legacy-msg", row.LastReadMessageID)
 	}
 }
