@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -21,6 +22,25 @@ import (
 )
 
 const MaxMessageRunes = 2000
+
+// MaxClientNonceRunes 与 messages.client_nonce 的 varchar(64) 保持一致；
+// 入口先校验，避免 MySQL 严格模式下超长值直接变成 500。
+const MaxClientNonceRunes = 64
+
+// nonceReservationTTL 覆盖「广播成功 → job 消费者落库」的在途窗口。
+// 占位只在进程内短期存在；job 落库成功后立即释放，由 messages 表 durable 记录接手。
+const nonceReservationTTL = 10 * time.Minute
+
+type messageNonceKey struct {
+	roomUUID    string
+	authorUUID  string
+	clientNonce string
+}
+
+type messageNonceReservation struct {
+	dto       *MessageDTO
+	expiresAt time.Time
+}
 
 // MessageDTO 与 MessageActor 下沉到 internal/pkg/message，signal 层不再反向依赖 service。
 type MessageDTO = message.DTO
@@ -72,25 +92,28 @@ type userByName interface {
 
 // MessageService provides text message operations with broadcast-first semantics.
 type MessageService struct {
-	msgRepo          *repository.MessageRepository
-	roomRepo         roomByUUID
-	domainChecker    DomainMemberChecker
-	userRepo         userByName
-	bus              MessageEventBus
-	queue            MessageJobQueue
-	readCursorRepo   *repository.RoomReadCursorRepository
-	syncWriteAllowed bool
+	msgRepo           *repository.MessageRepository
+	roomRepo          roomByUUID
+	domainChecker     DomainMemberChecker
+	userRepo          userByName
+	bus               MessageEventBus
+	queue             MessageJobQueue
+	nonceMu           sync.Mutex
+	nonceReservations map[messageNonceKey]messageNonceReservation
+	readCursorRepo    *repository.RoomReadCursorRepository
+	syncWriteAllowed  bool
 }
 
 // NewMessageService creates a MessageService.
 // Room repo is required; userRepo 可选（昵称展示），bus/queue 经 setter 延迟绑定。
 func NewMessageService(msgRepo *repository.MessageRepository, roomRepo roomByUUID, domainChecker DomainMemberChecker, userRepo userByName) *MessageService {
 	return &MessageService{
-		msgRepo:          msgRepo,
-		roomRepo:         roomRepo,
-		domainChecker:    domainChecker,
-		userRepo:         userRepo,
-		syncWriteAllowed: true,
+		msgRepo:           msgRepo,
+		roomRepo:          roomRepo,
+		domainChecker:     domainChecker,
+		userRepo:          userRepo,
+		nonceReservations: make(map[messageNonceKey]messageNonceReservation),
+		syncWriteAllowed:  true,
 	}
 }
 
@@ -221,9 +244,6 @@ func (s *MessageService) requireDomainMembership(room *model.Room, actor Message
 
 // Send creates and broadcasts a new text message, then enqueues async persist.
 // Returns the MessageDTO on success.
-
-// Send creates and broadcasts a new text message, then enqueues async persist.
-// Returns the MessageDTO on success.
 func (s *MessageService) Send(roomUUID string, actor MessageActor, content, replyTo, clientNonce string, mentions []string) (*MessageDTO, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
@@ -231,6 +251,9 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 	}
 	if utf8.RuneCountInString(content) > MaxMessageRunes {
 		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "content too long")
+	}
+	if utf8.RuneCountInString(clientNonce) > MaxClientNonceRunes {
+		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "client_nonce too long")
 	}
 	if strings.TrimSpace(actor.Identity) == "" || strings.TrimSpace(actor.UserUUID) == "" {
 		return nil, pkg.NewAppError(pkg.TOKEN_WRONG, "identity and user_uuid are required")
@@ -253,40 +276,66 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 		}
 	}
 
-	// 幂等查重（Review Focus 2）：客户端 ACK 丢失后点重试会复用同一个
-	// client_nonce，这里若命中就直接返回已落库的那条，不再插入第二条。
+	// 幂等查重（Review Focus 2 / P0 job-in-flight）：客户端 ACK 丢失后点重试
+	// 会复用同一个 client_nonce。生产路径是「广播 → queue.Publish → 异步
+	// PersistFromJob」，仅查已落库消息会漏掉 job 尚未消费的窗口：重试会生成
+	// 新 uuid、再广播、再入队，最终落库两条。因此命中顺序是：
+	//   1) 已落库消息（durable 事实）；
+	//   2) 本进程短期 nonce 占位（覆盖 queue 在途窗口，TTL 兜底）。
 	//
-	// **位置是刻意的**：必须在 room / 域权限 / reply_to 全部校验**之后**、
-	// now/uuid 生成**之前**。
-	//   - 插在前面 → 非法 room、无域权限、非法 reply_to 的请求也会走查重，
-	//     本该 403/400 的会变成 200 + 旧消息，鉴权被绕过；
-	//   - 插在后面 → uuid.New() 已生成，语义上应「先判是否重试，再决定要不要新 uuid」。
+	// **位置是刻意的**：必须在 room / 域权限 / reply_to 全部校验**之后**、新
+	// uuid 生成**之前**。插在前面会让非法 room / 无域权限 / 非法 reply_to
+	// 的请求绕过鉴权拿到旧消息。
 	//
-	// **空 nonce 必须跳过**：messages.client_nonce 默认空串，存量数据大量为空。
-	// 若不跳过，WHERE client_nonce = '' 会让所有不带 nonce 的消息互相命中，
-	// 把完全无关的两条消息判成同一条。
-	if clientNonce != "" {
-		existing, findErr := s.msgRepo.GetByRoomAndNonce(roomUUID, clientNonce)
-		if findErr == nil && existing != nil {
-			return s.dtoFromPersisted(existing), nil
+	// **空 nonce 必须跳过**：messages.client_nonce 默认空串，存量数据大量为空；
+	// 若不跳过，WHERE client_nonce = '' 会把所有无 nonce 的消息互相命中。
+	now := time.Now().UTC()
+	var msgUUID string
+	var dto *MessageDTO
+	buildDTO := func() {
+		msgUUID = uuid.New().String()
+		dto = &MessageDTO{
+			UUID:        msgUUID,
+			RoomUUID:    roomUUID,
+			AuthorID:    actor.Identity,
+			AuthorUUID:  actor.UserUUID,
+			Content:     content,
+			ReplyTo:     replyTo,
+			Mentions:    mentions,
+			Deleted:     false,
+			CreatedAt:   now,
+			ClientNonce: clientNonce,
 		}
-		// 未命中（含 gorm.ErrRecordNotFound，以及已软删的消息——见仓储注释）
-		// 都按「首次发送」继续走下面的新建流程。
 	}
 
-	now := time.Now().UTC()
-	msgUUID := uuid.New().String()
-	dto := &MessageDTO{
-		UUID:        msgUUID,
-		RoomUUID:    roomUUID,
-		AuthorID:    actor.Identity,
-		AuthorUUID:  actor.UserUUID,
-		Content:     content,
-		ReplyTo:     replyTo,
-		Mentions:    mentions,
-		Deleted:     false,
-		CreatedAt:   now,
-		ClientNonce: clientNonce,
+	if clientNonce != "" {
+		key := messageNonceKey{roomUUID: roomUUID, authorUUID: actor.UserUUID, clientNonce: clientNonce}
+		// DB 查询与占位检查必须在同一把锁下：否则 job 恰好在两次检查之间
+		// 落库并释放占位时，重试会穿过窗口再发一条。
+		s.nonceMu.Lock()
+		existing, findErr := s.msgRepo.GetByRoomAndNonce(roomUUID, actor.UserUUID, clientNonce)
+		if findErr == nil && existing != nil {
+			s.nonceMu.Unlock()
+			return s.dtoFromPersisted(existing), nil
+		}
+		if res, ok := s.nonceReservations[key]; ok {
+			if now.Before(res.expiresAt) {
+				s.nonceMu.Unlock()
+				return cloneMessageDTO(res.dto), nil
+			}
+			delete(s.nonceReservations, key)
+		}
+		buildDTO()
+		if s.nonceReservations == nil {
+			s.nonceReservations = make(map[messageNonceKey]messageNonceReservation)
+		}
+		s.nonceReservations[key] = messageNonceReservation{
+			dto:       cloneMessageDTO(dto),
+			expiresAt: now.Add(nonceReservationTTL),
+		}
+		s.nonceMu.Unlock()
+	} else {
+		buildDTO()
 	}
 
 	// 1) broadcast first；广播失败时立即同步落库，避免消息仅存在于易失广播面。
@@ -294,9 +343,11 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 	if s.bus != nil {
 		if err := s.bus.PublishRoom(context.Background(), pkg.RoomKey(room.DomainUUID, room.Name), protocol.EventMessageCreated, dto); err != nil {
 			if !s.syncWriteAllowed {
+				s.releaseNonceReservation(roomUUID, actor.UserUUID, clientNonce, msgUUID)
 				return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "message persistence unavailable on data-plane instance")
 			}
 			if perr := s.persistMessageSync(msgUUID, roomUUID, actor.Identity, actor.UserUUID, content, replyTo, clientNonce, mentions, now); perr != nil {
+				s.releaseNonceReservation(roomUUID, actor.UserUUID, clientNonce, msgUUID)
 				return nil, perr
 			}
 			return dto, nil
@@ -327,9 +378,11 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 	}
 	if !enqueued {
 		if !s.syncWriteAllowed {
+			s.releaseNonceReservation(roomUUID, actor.UserUUID, clientNonce, msgUUID)
 			return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "message persistence unavailable on data-plane instance")
 		}
 		if err := s.persistMessageSync(msgUUID, roomUUID, actor.Identity, actor.UserUUID, content, replyTo, clientNonce, mentions, now); err != nil {
+			s.releaseNonceReservation(roomUUID, actor.UserUUID, clientNonce, msgUUID)
 			return nil, err
 		}
 	}
@@ -347,19 +400,43 @@ func (s *MessageService) persistMessageSync(msgUUID, roomUUID, authorID, authorU
 		ConversationType: model.ConversationTypeRoom, Status: model.MessageStatusActive,
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.msgRepo.Create(m); err != nil {
+	rows := make([]model.MessageMention, 0, len(mentions))
+	for _, uid := range mentions {
+		rows = append(rows, model.MessageMention{MessageUUID: msgUUID, UserID: uid})
+	}
+	// Create 与 EnsureMentions 同一事务：任一失败都不留下半写入状态。
+	if err := s.msgRepo.CreateWithMentions(m, rows); err != nil {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
-	if len(mentions) > 0 {
-		rows := make([]model.MessageMention, 0, len(mentions))
-		for _, uid := range mentions {
-			rows = append(rows, model.MessageMention{MessageUUID: msgUUID, UserID: uid})
-		}
-		if err := s.msgRepo.EnsureMentions(rows); err != nil {
-			return pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
-		}
-	}
+	// durable 行已存在，后续重试由 GetByRoomAndNonce 命中；占位可以释放。
+	s.releaseNonceReservation(roomUUID, authorUUID, clientNonce, msgUUID)
 	return nil
+}
+
+// cloneMessageDTO 避免调用方修改共享占位 DTO（例如重试响应被 handler 二次加工）。
+func cloneMessageDTO(dto *MessageDTO) *MessageDTO {
+	if dto == nil {
+		return nil
+	}
+	cp := *dto
+	if dto.Mentions != nil {
+		cp.Mentions = append([]string(nil), dto.Mentions...)
+	}
+	return &cp
+}
+
+// releaseNonceReservation 在消息已 durable 落库（或发送失败）后移除短期占位。
+// 只允许释放同一个 uuid 的占位，避免并发下误删后来者的占位。
+func (s *MessageService) releaseNonceReservation(roomUUID, authorUUID, clientNonce, msgUUID string) {
+	if clientNonce == "" {
+		return
+	}
+	s.nonceMu.Lock()
+	defer s.nonceMu.Unlock()
+	key := messageNonceKey{roomUUID: roomUUID, authorUUID: authorUUID, clientNonce: clientNonce}
+	if res, ok := s.nonceReservations[key]; ok && res.dto != nil && res.dto.UUID == msgUUID {
+		delete(s.nonceReservations, key)
+	}
 }
 
 // MarkRoomRead 推进「用户 × 房间」的已读游标（跨端未读同步）。

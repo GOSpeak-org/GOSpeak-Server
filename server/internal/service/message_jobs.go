@@ -33,6 +33,8 @@ func (s *MessageService) PersistFromJob(payload []byte) error {
 	}
 
 	if _, err := s.msgRepo.GetByUUID(data.UUID); err == nil {
+		// durable 行已存在，占位的使命结束；后续重试由 DB 查重接手。
+		s.releaseNonceReservation(data.RoomUUID, data.AuthorUUID, data.ClientNonce, data.UUID)
 		return s.ensureJobMentions(data.UUID, data.Mentions)
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
@@ -47,13 +49,21 @@ func (s *MessageService) PersistFromJob(payload []byte) error {
 		ClientNonce: data.ClientNonce,
 		CreatedAt:   data.CreatedAt, UpdatedAt: data.CreatedAt,
 	}
-	if err := s.msgRepo.Create(m); err != nil {
-		// 并发兜底写入时唯一键冲突：按已存在处理。
+	mentionRows := make([]model.MessageMention, 0, len(data.Mentions))
+	for _, uid := range data.Mentions {
+		mentionRows = append(mentionRows, model.MessageMention{MessageUUID: data.UUID, UserID: uid})
+	}
+	if err := s.msgRepo.CreateWithMentions(m, mentionRows); err != nil {
+		// 并发兜底写入时唯一键冲突：消息已由另一路落库，按 job 重放处理。
 		if _, getErr := s.msgRepo.GetByUUID(data.UUID); getErr != nil {
 			return err
 		}
+		s.releaseNonceReservation(data.RoomUUID, data.AuthorUUID, data.ClientNonce, data.UUID)
+		return s.ensureJobMentions(data.UUID, data.Mentions)
 	}
-	return s.ensureJobMentions(data.UUID, data.Mentions)
+	// 覆盖 job 在途窗口的占位在 durable 落库后释放。
+	s.releaseNonceReservation(data.RoomUUID, data.AuthorUUID, data.ClientNonce, data.UUID)
+	return nil
 }
 
 func (s *MessageService) ensureJobMentions(messageUUID string, mentions []string) error {

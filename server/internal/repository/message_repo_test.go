@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -381,5 +382,143 @@ func TestMessageRepo_GetByUUIDs(t *testing.T) {
 	}
 	if len(none) != 0 {
 		t.Fatalf("len = %d, want 0 on all-miss", len(none))
+	}
+}
+
+// P0-2：同一房间同一 nonce，不同作者必须各自命中自己的消息。
+func TestGetByRoomAndNonce_IsolatedByAuthor(t *testing.T) {
+	db := setupMsgDB(t)
+	repo := NewMessageRepository(db)
+	const room = "nonce-author-isolation-room"
+	const nonce = "nonce-shared-by-authors"
+	rows := []*model.Message{
+		{UUID: "nonce-author-alice", RoomUUID: room, AuthorID: "alice", AuthorUUID: "uuid-alice", ClientNonce: nonce, Content: "a"},
+		{UUID: "nonce-author-bob", RoomUUID: room, AuthorID: "bob", AuthorUUID: "uuid-bob", ClientNonce: nonce, Content: "b"},
+	}
+	for _, row := range rows {
+		if err := repo.Create(row); err != nil {
+			t.Fatalf("seed %s: %v", row.UUID, err)
+		}
+	}
+	gotAlice, err := repo.GetByRoomAndNonce(room, "uuid-alice", nonce)
+	if err != nil {
+		t.Fatalf("GetByRoomAndNonce alice: %v", err)
+	}
+	if gotAlice.UUID != "nonce-author-alice" {
+		t.Fatalf("alice nonce hit = %s, want nonce-author-alice", gotAlice.UUID)
+	}
+	gotBob, err := repo.GetByRoomAndNonce(room, "uuid-bob", nonce)
+	if err != nil {
+		t.Fatalf("GetByRoomAndNonce bob: %v", err)
+	}
+	if gotBob.UUID != "nonce-author-bob" {
+		t.Fatalf("bob nonce hit = %s, want nonce-author-bob", gotBob.UUID)
+	}
+	if _, err := repo.GetByRoomAndNonce(room, "uuid-mallory", nonce); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("third author must not hit another user's nonce, got err=%v", err)
+	}
+}
+
+// P2：消息与 mentions 必须同事务；mentions 写入失败时消息行必须回滚。
+func TestCreateWithMentions_RollsBackOnMentionFailure(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(&model.Message{}); err != nil {
+		t.Fatalf("migrate message: %v", err)
+	}
+	// 故意不建 message_mentions 表，让 EnsureMentions 失败。
+	repo := NewMessageRepository(db)
+	err := repo.CreateWithMentions(
+		&model.Message{UUID: "rollback-msg", RoomUUID: "rollback-room", AuthorID: "a", Content: "c"},
+		[]model.MessageMention{{MessageUUID: "rollback-msg", UserID: "u"}},
+	)
+	if err == nil {
+		t.Fatal("CreateWithMentions must fail when mentions table is missing")
+	}
+	var n int64
+	if err := db.Model(&model.Message{}).Where("uuid = ?", "rollback-msg").Count(&n).Error; err != nil {
+		t.Fatalf("count rolled-back message: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("message row survived failed mentions write: count=%d", n)
+	}
+}
+
+func TestCreateWithMentions_PersistsMessageAndMentions(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	if err := db.AutoMigrate(&model.Message{}, &model.MessageMention{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	repo := NewMessageRepository(db)
+	if err := repo.CreateWithMentions(
+		&model.Message{UUID: "tx-msg", RoomUUID: "tx-room", AuthorID: "a", Content: "c"},
+		[]model.MessageMention{{MessageUUID: "tx-msg", UserID: "u1"}, {MessageUUID: "tx-msg", UserID: "u2"}},
+	); err != nil {
+		t.Fatalf("CreateWithMentions: %v", err)
+	}
+	var mentions int64
+	if err := db.Model(&model.MessageMention{}).Where("message_uuid = ?", "tx-msg").Count(&mentions).Error; err != nil {
+		t.Fatalf("count mentions: %v", err)
+	}
+	if mentions != 2 {
+		t.Fatalf("mentions = %d, want 2", mentions)
+	}
+}
+
+// P1-5：唯一 nonce 索引必须容忍存量重复并把最早一行留下；空 nonce 不参与唯一性。
+func TestMigrateMessageNonceUniqueIndex_DedupesAndIsIdempotent(t *testing.T) {
+	db := openIndexMigrationTestDB(t)
+	stmts := []string{
+		"CREATE TABLE messages (id integer PRIMARY KEY AUTOINCREMENT, uuid text, room_uuid text, author_id text, author_uuid text, content text, reply_to text, conversation_type text, conversation_id text, target_identity text, client_nonce text, edited_at datetime, status text, deleted_at datetime, created_at datetime, updated_at datetime)",
+		"CREATE INDEX idx_msg_client_nonce ON messages (client_nonce)",
+		"INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('dup-1', 'room-1', 'uuid-alice', 'shared')",
+		"INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('dup-2', 'room-1', 'uuid-alice', 'shared')",
+		"INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('dup-3', 'room-1', 'uuid-bob', 'shared')",
+		"INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('empty-1', 'room-1', 'uuid-alice', '')",
+		"INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('empty-2', 'room-1', 'uuid-alice', '')",
+	}
+	for _, stmt := range stmts {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("setup exec %q: %v", stmt, err)
+		}
+	}
+
+	for i := 0; i < 3; i++ {
+		if err := migrateMessageNonceUniqueIndex(db); err != nil {
+			t.Fatalf("migration run %d: %v", i, err)
+		}
+	}
+	var kept []string
+	if err := db.Raw("SELECT uuid FROM messages ORDER BY id ASC").Scan(&kept).Error; err != nil {
+		t.Fatalf("list rows: %v", err)
+	}
+	want := []string{"dup-1", "dup-3", "empty-1", "empty-2"}
+	if len(kept) != len(want) {
+		t.Fatalf("rows = %v, want %v", kept, want)
+	}
+	for i := range want {
+		if kept[i] != want[i] {
+			t.Fatalf("rows = %v, want %v", kept, want)
+		}
+	}
+	exists, unique, err := indexState(db, "messages", messageNonceUniqueIndexName)
+	if err != nil {
+		t.Fatalf("indexState: %v", err)
+	}
+	if !exists || !unique {
+		t.Fatalf("index exists=%v unique=%v, want unique", exists, unique)
+	}
+	// 同作者重复 nonce 被拒绝；不同作者同 nonce 与空 nonce 仍允许。
+	if err := db.Exec("INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('dup-4', 'room-1', 'uuid-alice', 'shared')").Error; err == nil {
+		t.Fatal("duplicate (room, author, nonce) insert must be rejected")
+	}
+	if err := db.Exec("INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('dup-5', 'room-1', 'uuid-carol', 'shared')").Error; err != nil {
+		t.Fatalf("different author with same nonce must be allowed: %v", err)
+	}
+	if err := db.Exec("INSERT INTO messages (uuid, room_uuid, author_uuid, client_nonce) VALUES ('empty-3', 'room-1', 'uuid-alice', '')").Error; err != nil {
+		t.Fatalf("empty nonce must not be uniqueness-constrained: %v", err)
+	}
+	// 紧接 AutoMigrate 也不得因存量数据失败。
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
+		t.Fatalf("AutoMigrate after nonce migration: %v", err)
 	}
 }

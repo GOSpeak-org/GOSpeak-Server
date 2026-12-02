@@ -53,19 +53,59 @@ func (f *fakeBus) reset() {
 }
 
 type fakeQueue struct {
-	mu   sync.Mutex
-	jobs []bus.JobEnvelope
-	err  error // if set, Publish returns this error
+	mu        sync.Mutex
+	jobs      []bus.JobEnvelope
+	err       error // if set, Publish returns this error
+	onPublish func(bus.JobEnvelope) error
+	hold      bool // true  simulates a worker that has not consumed queued jobs yet
+	processed int
 }
 
 func (q *fakeQueue) Publish(_ context.Context, job bus.JobEnvelope) error {
+	q.mu.Lock()
 	if q.err != nil {
-		return q.err
+		err := q.err
+		q.mu.Unlock()
+		return err
 	}
+	q.jobs = append(q.jobs, job)
+	hold := q.hold
+	q.mu.Unlock()
+	if !hold {
+		// Default: emulate an inline worker so existing tests still observe
+		// persisted rows after Send, while Send itself takes the queue path.
+		_ = q.processNewJobs()
+	}
+	return nil
+}
+
+func (q *fakeQueue) processNewJobs() error {
+	q.mu.Lock()
+	if q.onPublish == nil || q.processed >= len(q.jobs) {
+		q.mu.Unlock()
+		return nil
+	}
+	jobs := append([]bus.JobEnvelope(nil), q.jobs[q.processed:]...)
+	q.processed = len(q.jobs)
+	callback := q.onPublish
+	q.mu.Unlock()
+	for _, job := range jobs {
+		if err := callback(job); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (q *fakeQueue) setHold(hold bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.jobs = append(q.jobs, job)
-	return nil
+	q.hold = hold
+}
+
+func (q *fakeQueue) drain() error {
+	q.setHold(false)
+	return q.processNewJobs()
 }
 
 func (q *fakeQueue) reset() {
@@ -73,6 +113,8 @@ func (q *fakeQueue) reset() {
 	defer q.mu.Unlock()
 	q.jobs = nil
 	q.err = nil
+	q.hold = false
+	q.processed = 0
 }
 
 // testUserRepo records user lookup call counts for enrichAuthorInfo tests.
@@ -2109,12 +2151,15 @@ func countMessages(t *testing.T, db *gorm.DB) int64 {
 
 // idempotencyEnv 构造发送幂等测试环境。
 //
-// 两个关键点：
+// 三个关键点：
 //   - 房间必须带 DomainUUID：否则 requireDomainMembership 直接 return nil，
 //     第 ⑥ 条「非成员不得重放 nonce」就测不出鉴权。
 //   - 必须注入 userRepo：否则 enrichAuthorDTO 静默跳过，第 ④ 条
 //     「命中分支带 author_name」会变成永远为空的假断言。
-func idempotencyEnv(t *testing.T) (*MessageService, *gorm.DB, string) {
+//   - 必须注入 bus + queue：生产装配走「广播 → queue.Publish → 异步
+//     PersistFromJob」。旧环境不带 queue，Send 全走 syncWriteAllowed
+//     同步兜底，P0 幂等缺陷（job 未消费窗口）会被测试完全掩盖。
+func idempotencyEnv(t *testing.T) (*MessageService, *gorm.DB, string, *fakeBus, *fakeQueue) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -2127,17 +2172,29 @@ func idempotencyEnv(t *testing.T) (*MessageService, *gorm.DB, string) {
 	roomRepo := newMemRoomRepo()
 	roomUUID := addDomainTextRoom(roomRepo, "idem-text-room", "domain-1")
 
+	eventBus := &fakeBus{}
+	queue := &fakeQueue{}
 	svc := NewMessageService(msgRepo, roomRepo, fakeDomainChecker{members: map[string]bool{
 		"uuid-alice": true,
+		"uuid-bob":   true,
 	}}, &testUserRepo{users: map[string]*model.User{
 		"alice": {Name: "alice", DisplayName: "Alice"},
+		"bob":   {Name: "bob", DisplayName: "Bob"},
 	}})
-	return svc, db, roomUUID
+	svc.SetEventBus(eventBus)
+	svc.SetJobQueue(queue)
+	// 默认内联消费：Send 仍走生产 queue 路径，但 worker 立即落库，
+	// 让既有幂等测试保持原有断言语义。在途竞态测试通过 queue.setHold(true)
+	// 显式暂停消费。
+	queue.onPublish = func(job bus.JobEnvelope) error {
+		return svc.PersistFromJob(job.Payload)
+	}
+	return svc, db, roomUUID, eventBus, queue
 }
 
 // ① 同 nonce 两次 Send → 只 1 行，两次返回同 uuid。
 func TestMessageService_Send_SameNonceIsIdempotent(t *testing.T) {
-	svc, db, roomUUID := idempotencyEnv(t)
+	svc, db, roomUUID, _, _ := idempotencyEnv(t)
 	actor := testActorWithUUID("alice", "uuid-alice")
 
 	first, err := svc.Send(roomUUID, actor, "hello", "", "nonce-1", nil)
@@ -2160,13 +2217,67 @@ func TestMessageService_Send_SameNonceIsIdempotent(t *testing.T) {
 	}
 }
 
+// ⑧ P0：生产 queue 路径下，第一次 job 尚未消费时同 nonce 重试。
+// 旧实现只查已落库消息 → 第二次 Send 生成新 uuid、再广播、再入队，
+// job 消费后落两条。这里必须：广播/入队各一次、落库一条、两次返回同 uuid。
+func TestMessageService_Send_SameNonceWhileJobPendingIsIdempotent(t *testing.T) {
+	svc, db, roomUUID, eventBus, queue := idempotencyEnv(t)
+	actor := testActorWithUUID("alice", "uuid-alice")
+	const nonce = "nonce-job-in-flight"
+
+	// 模拟消费者还没取走第一次 Send 的 job：queue.Publish 成功但不落库。
+	queue.setHold(true)
+
+	first, err := svc.Send(roomUUID, actor, "hello", "", nonce, nil)
+	assertNoError(t, err)
+	if first == nil || first.UUID == "" {
+		t.Fatal("first send returned empty uuid")
+	}
+	if n := countMessages(t, db); n != 0 {
+		t.Fatalf("messages rows before job consumption = %d, want 0 (queue must be pending)", n)
+	}
+
+	second, err := svc.Send(roomUUID, actor, "hello", "", nonce, nil)
+	assertNoError(t, err)
+	if second == nil {
+		t.Fatal("second send returned nil")
+	}
+	if first.UUID != second.UUID {
+		t.Fatalf("retry before job consumption returned different uuid: first=%s second=%s", first.UUID, second.UUID)
+	}
+
+	eventBus.mu.Lock()
+	broadcasts := len(eventBus.payloads)
+	eventBus.mu.Unlock()
+	if broadcasts != 1 {
+		t.Fatalf("broadcasts = %d, want 1 (retry must not re-broadcast)", broadcasts)
+	}
+	queue.mu.Lock()
+	queued := len(queue.jobs)
+	queue.mu.Unlock()
+	if queued != 1 {
+		t.Fatalf("queued jobs = %d, want 1 (retry must not enqueue a second persist job)", queued)
+	}
+
+	// 消费者最终处理第一次入队的 job；只能落一条，且 uuid 与两次返回一致。
+	if err := queue.drain(); err != nil {
+		t.Fatalf("drain queue: %v", err)
+	}
+	if n := countMessages(t, db); n != 1 {
+		t.Fatalf("messages rows after job consumption = %d, want 1", n)
+	}
+	if _, err := svc.msgRepo.GetByUUID(second.UUID); err != nil {
+		t.Fatalf("returned uuid %s was not persisted: %v", second.UUID, err)
+	}
+}
+
 // ② 空 nonce 两次 Send → 2 行（空 nonce 不得互相命中）。
 //
 // 这是最大的坑：messages.client_nonce 默认空串，存量数据大量为空；
 // 若查重不显式跳过空 nonce，按 client_nonce 相等去查重会把所有无 nonce
 // 的消息判成同一条，第二条永远发不出去。
 func TestMessageService_Send_EmptyNonceDoesNotDedupe(t *testing.T) {
-	svc, db, roomUUID := idempotencyEnv(t)
+	svc, db, roomUUID, _, _ := idempotencyEnv(t)
 	actor := testActorWithUUID("alice", "uuid-alice")
 
 	if _, err := svc.Send(roomUUID, actor, "first", "", "", nil); err != nil {
@@ -2183,7 +2294,7 @@ func TestMessageService_Send_EmptyNonceDoesNotDedupe(t *testing.T) {
 
 // ③ 不同 nonce 同内容两次 → 2 行。
 func TestMessageService_Send_DifferentNonceSameContent(t *testing.T) {
-	svc, db, roomUUID := idempotencyEnv(t)
+	svc, db, roomUUID, _, _ := idempotencyEnv(t)
 	actor := testActorWithUUID("alice", "uuid-alice")
 
 	first, err := svc.Send(roomUUID, actor, "same content", "", "nonce-a", nil)
@@ -2201,7 +2312,7 @@ func TestMessageService_Send_DifferentNonceSameContent(t *testing.T) {
 
 // ④⑤ 命中分支：DTO 必须带 author_name，且返回 ClientNonce 原值。
 func TestMessageService_Send_RetryReturnsEnrichedDTO(t *testing.T) {
-	svc, _, roomUUID := idempotencyEnv(t)
+	svc, _, roomUUID, _, _ := idempotencyEnv(t)
 	actor := testActorWithUUID("alice", "uuid-alice")
 
 	if _, err := svc.Send(roomUUID, actor, "hello", "", "nonce-enrich", nil); err != nil {
@@ -2224,7 +2335,7 @@ func TestMessageService_Send_RetryReturnsEnrichedDTO(t *testing.T) {
 // 这条钉住查重的插入位置：若把查重挪到 requireDomainMembership 之前，
 // 非成员重放一个已知 nonce 就能拿到 200 + 旧消息，鉴权被绕过。
 func TestMessageService_Send_NonMemberCannotReplayNonce(t *testing.T) {
-	svc, db, roomUUID := idempotencyEnv(t)
+	svc, db, roomUUID, _, _ := idempotencyEnv(t)
 
 	alice := testActorWithUUID("alice", "uuid-alice")
 	if _, err := svc.Send(roomUUID, alice, "hello", "", "shared-nonce", nil); err != nil {
@@ -2246,7 +2357,7 @@ func TestMessageService_Send_NonMemberCannotReplayNonce(t *testing.T) {
 // 查不到，重试会重新发一条。若后人为此加 Unscoped 让查重命中，重试就会
 // 返回一条已删除的消息——这条测试守住该语义。
 func TestMessageService_Send_SoftDeletedNonceIsResent(t *testing.T) {
-	svc, _, roomUUID := idempotencyEnv(t)
+	svc, _, roomUUID, _, _ := idempotencyEnv(t)
 	actor := testActorWithUUID("alice", "uuid-alice")
 
 	first, err := svc.Send(roomUUID, actor, "to be deleted", "", "nonce-del", nil)
@@ -2261,4 +2372,83 @@ func TestMessageService_Send_SoftDeletedNonceIsResent(t *testing.T) {
 	if second.UUID == first.UUID {
 		t.Fatal("soft-deleted message must not be returned by dedup; retry should create a new message")
 	}
+}
+
+// ⑨ P0-2：nonce 查重必须按作者隔离。同一房间不同用户复用同一 nonce，
+// 两条消息都要广播、入队、落库，且各自拿到自己的 DTO。
+func TestMessageService_Send_DifferentAuthorsSameNonceAreIndependent(t *testing.T) {
+	svc, db, roomUUID, eventBus, queue := idempotencyEnv(t)
+	const nonce = "shared-nonce-across-authors"
+
+	alice := testActorWithUUID("alice", "uuid-alice")
+	bob := testActorWithUUID("bob", "uuid-bob")
+	first, err := svc.Send(roomUUID, alice, "alice message", "", nonce, nil)
+	assertNoError(t, err)
+	second, err := svc.Send(roomUUID, bob, "bob message", "", nonce, nil)
+	assertNoError(t, err)
+
+	if first == nil || second == nil {
+		t.Fatal("both sends must return a DTO")
+	}
+	if first.UUID == second.UUID {
+		t.Fatalf("different authors with same nonce must get different uuids, both=%s", first.UUID)
+	}
+	if first.AuthorUUID != alice.UserUUID || second.AuthorUUID != bob.UserUUID {
+		t.Fatalf("DTO authors wrong: first=%q second=%q", first.AuthorUUID, second.AuthorUUID)
+	}
+	if first.ClientNonce != nonce || second.ClientNonce != nonce {
+		t.Fatalf("DTO nonce must round-trip: first=%q second=%q", first.ClientNonce, second.ClientNonce)
+	}
+
+	eventBus.mu.Lock()
+	broadcasts := append([]interface{}(nil), eventBus.payloads...)
+	eventBus.mu.Unlock()
+	if len(broadcasts) != 2 {
+		t.Fatalf("broadcasts = %d, want 2 (cross-user nonce must not swallow a message)", len(broadcasts))
+	}
+	var sawAlice, sawBob bool
+	for _, payload := range broadcasts {
+		dto, ok := payload.(*MessageDTO)
+		if !ok {
+			t.Fatalf("broadcast payload = %T, want *MessageDTO", payload)
+		}
+		switch dto.AuthorUUID {
+		case alice.UserUUID:
+			sawAlice = true
+		case bob.UserUUID:
+			sawBob = true
+		}
+	}
+	if !sawAlice || !sawBob {
+		t.Fatalf("broadcasts must carry both authors, sawAlice=%v sawBob=%v", sawAlice, sawBob)
+	}
+
+	queue.mu.Lock()
+	queued := len(queue.jobs)
+	queue.mu.Unlock()
+	if queued != 2 {
+		t.Fatalf("queued jobs = %d, want 2", queued)
+	}
+	if n := countMessages(t, db); n != 2 {
+		t.Fatalf("messages rows = %d, want 2 (both authors must persist)", n)
+	}
+	storedAlice, err := svc.msgRepo.GetByUUID(first.UUID)
+	assertNoError(t, err)
+	if storedAlice.AuthorUUID != alice.UserUUID || storedAlice.ClientNonce != nonce {
+		t.Fatalf("alice row wrong: %+v", storedAlice)
+	}
+	storedBob, err := svc.msgRepo.GetByUUID(second.UUID)
+	assertNoError(t, err)
+	if storedBob.AuthorUUID != bob.UserUUID || storedBob.ClientNonce != nonce {
+		t.Fatalf("bob row wrong: %+v", storedBob)
+	}
+}
+
+// P2：client_nonce 受 DB varchar(64) 约束，入口必须拒绝超长值，避免
+// MySQL 严格模式下直接 500。
+func TestMessageService_Send_RejectsTooLongClientNonce(t *testing.T) {
+	svc, _, roomUUID, _, _ := idempotencyEnv(t)
+	nonce := strings.Repeat("n", MaxClientNonceRunes+1)
+	_, err := svc.Send(roomUUID, testActorWithUUID("alice", "uuid-alice"), "hello", "", nonce, nil)
+	assertErrorCode(t, err, pkg.INVALID_PARAMS)
 }

@@ -29,7 +29,9 @@ type Message struct {
 	// ClientNonce 是发送端为「乐观消息」生成的幂等标识。落库后随 message:created /
 	// 增量补拉回传给客户端，使其能把本地乐观项与服务端消息对上（双键去重），
 	// 避免断线补拉后出现「乐观项 + 服务端项」并存的重复气泡（R3-3）。
-	// 带索引：补拉路径按 (room_uuid, client_nonce) 去重时会用到。
+	// 带索引：补拉路径按 (room_uuid, author_uuid, client_nonce) 去重时会用到。
+	// 唯一索引 idx_msg_room_author_nonce 由 db_migrations.go 显式迁移注册，
+	// 空 nonce 不参与唯一性；作者维度保证跨用户同 nonce 不互相吞消息。
 	ClientNonce string         `gorm:"size:64;index:idx_msg_client_nonce" json:"client_nonce,omitempty"`
 	EditedAt    *time.Time     `json:"edited_at,omitempty"`
 	Status      string         `gorm:"size:16;default:active;index" json:"status"`
