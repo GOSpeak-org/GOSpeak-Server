@@ -13,13 +13,13 @@
 #
 # 同步约束（release.yml 的 version-check 会校验）：根 VERSION 与根 package.json
 # 的 version 必须与本文件一致。
-version: "1.4.0-rc.1"
+version: "1.5.0-rc.1"
 
 # 本次发版说明：优先作为 GitHub Release 的 release notes（块标量 | 多行）。
 # 留空时由 scripts/build-changelog.mjs 按 conventional commits 生成，
 # 基线只取本组件的历史 tag。
 notes: |
-  GOSpeak 1.4.0-rc.1 —— 三仓拆分后的服务端首个独立发布。
+  GOSpeak 1.5.0-rc.1 —— monorepo 编排层稳定后的服务端版本。
 
   ## 发布形态
   - 服务端独立为 `GOSpeak-Server` 仓，产物发布到本仓 Release（根仓只做聚合页）
