@@ -32,6 +32,9 @@ func ValidateBaseURL(raw string) error {
 // path prefix keeps its own content. "https://gospeak.example.com/" and
 // "https://gospeak.example.com" address the same server, so only one form may be
 // persisted, compared or echoed back to the user.
+//
+// Cross-language parity: the frontend's @gospeak/platform `normalizeBaseUrl`
+// implements the exact same rule and asserts these same examples in its tests.
 func NormalizeBaseURL(raw string) string {
 	return strings.TrimRight(strings.TrimSpace(raw), "/")
 }
