@@ -5,27 +5,28 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/chat"
 
 	"github.com/gin-gonic/gin"
 )
 
 type AnnouncementHandler struct {
-	svc     *service.AnnouncementService
-	permSvc *service.PermissionService
+	svc     *chat.AnnouncementService
+	permSvc *account.PermissionService
 }
 
-func NewAnnouncementHandler(svc *service.AnnouncementService, permSvc *service.PermissionService) *AnnouncementHandler {
+func NewAnnouncementHandler(svc *chat.AnnouncementService, permSvc *account.PermissionService) *AnnouncementHandler {
 	return &AnnouncementHandler{svc: svc, permSvc: permSvc}
 }
 
-func (h *AnnouncementHandler) actor(c *gin.Context) (service.AnnouncementActor, bool) {
+func (h *AnnouncementHandler) actor(c *gin.Context) (chat.AnnouncementActor, bool) {
 	userUUID := currentUserUUID(c)
 	if userUUID == "" {
-		return service.AnnouncementActor{}, false
+		return chat.AnnouncementActor{}, false
 	}
 	name := middleware.CurrentUsername(c)
-	return service.AnnouncementActor{
+	return chat.AnnouncementActor{
 		UserUUID:        userUUID,
 		Name:            name,
 		IsPlatformAdmin: h.permSvc != nil && h.permSvc.HasPermission(roleFromContext(c), permcode.PermAnnouncementManage),
@@ -157,8 +158,8 @@ type announcementInputBody struct {
 	ExpiresAt *int64 `json:"expires_at"`
 }
 
-func (b announcementInputBody) toInput() service.AnnouncementInput {
-	return service.AnnouncementInput{
+func (b announcementInputBody) toInput() chat.AnnouncementInput {
+	return chat.AnnouncementInput{
 		ScopeType: b.ScopeType,
 		ScopeID:   b.ScopeID,
 		Title:     b.Title,

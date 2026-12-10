@@ -9,7 +9,7 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+		"GOSpeak/internal/service/chat"
 )
 
 // ─── mock message service ───
@@ -34,24 +34,24 @@ type mockMessageSvc struct {
 	lastUnreactIdentity string
 }
 
-func (m *mockMessageSvc) Send(roomUUID string, actor service.MessageActor, content, replyTo, clientNonce string, mentions []string) (*service.MessageDTO, error) {
+func (m *mockMessageSvc) Send(roomUUID string, actor chat.MessageActor, content, replyTo, clientNonce string, mentions []string) (*chat.MessageDTO, error) {
 	m.sendCalled++
 	m.lastRoomUUID = roomUUID
-	return &service.MessageDTO{UUID: "mock-uuid", RoomUUID: roomUUID, AuthorID: actor.Identity, Content: content}, nil
+	return &chat.MessageDTO{UUID: "mock-uuid", RoomUUID: roomUUID, AuthorID: actor.Identity, Content: content}, nil
 }
 
-func (m *mockMessageSvc) Edit(roomUUID, messageUUID string, actor service.MessageActor, content string) (*service.MessageDTO, error) {
+func (m *mockMessageSvc) Edit(roomUUID, messageUUID string, actor chat.MessageActor, content string) (*chat.MessageDTO, error) {
 	m.editCalled++
-	return &service.MessageDTO{UUID: messageUUID, Content: content}, nil
+	return &chat.MessageDTO{UUID: messageUUID, Content: content}, nil
 }
 
-func (m *mockMessageSvc) Delete(roomUUID, messageUUID string, actor service.MessageActor, canDeleteOthers bool) error {
+func (m *mockMessageSvc) Delete(roomUUID, messageUUID string, actor chat.MessageActor, canDeleteOthers bool) error {
 	m.deleteCalled++
 	m.lastCanDeleteOthers = canDeleteOthers
 	return nil
 }
 
-func (m *mockMessageSvc) React(roomUUID, messageUUID string, actor service.MessageActor, emoji string) error {
+func (m *mockMessageSvc) React(roomUUID, messageUUID string, actor chat.MessageActor, emoji string) error {
 	m.reactCalled++
 	m.lastReactRoom = roomUUID
 	m.lastReactMessage = messageUUID
@@ -60,7 +60,7 @@ func (m *mockMessageSvc) React(roomUUID, messageUUID string, actor service.Messa
 	return m.reactErr
 }
 
-func (m *mockMessageSvc) Unreact(roomUUID, messageUUID string, actor service.MessageActor, emoji string) error {
+func (m *mockMessageSvc) Unreact(roomUUID, messageUUID string, actor chat.MessageActor, emoji string) error {
 	m.unreactCalled++
 	m.lastUnreactRoom = roomUUID
 	m.lastUnreactMessage = messageUUID

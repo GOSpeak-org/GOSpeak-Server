@@ -6,18 +6,18 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
 
 type AuthHandler struct {
-	authService *service.AuthService
+	authService *account.AuthService
 	cookie      *AuthCookieConfig
-	permSvc     *service.PermissionService
+	permSvc     *account.PermissionService
 }
 
-func NewAuthHandler(authService *service.AuthService, cookie *AuthCookieConfig, permSvc *service.PermissionService) *AuthHandler {
+func NewAuthHandler(authService *account.AuthService, cookie *AuthCookieConfig, permSvc *account.PermissionService) *AuthHandler {
 	if cookie == nil {
 		cookie = defaultAuthCookieConfig()
 	}
@@ -25,7 +25,7 @@ func NewAuthHandler(authService *service.AuthService, cookie *AuthCookieConfig, 
 }
 
 // withPermissions 把服务端权限写进认证响应，前端据此判权，不再本地推导。
-func (h *AuthHandler) withPermissions(resp *service.AuthResponse) {
+func (h *AuthHandler) withPermissions(resp *account.AuthResponse) {
 	if resp == nil || h.permSvc == nil {
 		return
 	}
@@ -42,11 +42,11 @@ func (h *AuthHandler) withPermissions(resp *service.AuthResponse) {
 // @Tags         认证
 // @Accept       json
 // @Produce      json
-// @Param        request  body      service.LoginRequest  true  "登录凭据"
+// @Param        request  body      account.LoginRequest  true  "登录凭据"
 // @Success      200      {object}  pkg.Response
 // @Router       /auth/login [post]
 func (h *AuthHandler) Login(c *gin.Context) {
-	var req service.LoginRequest
+	var req account.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
@@ -69,11 +69,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 // @Tags         认证
 // @Accept       json
 // @Produce      json
-// @Param        request  body      service.RegisterRequest  true  "注册信息"
+// @Param        request  body      account.RegisterRequest  true  "注册信息"
 // @Success      200      {object}  pkg.Response
 // @Router       /auth/register [post]
 func (h *AuthHandler) Register(c *gin.Context) {
-	var req service.RegisterRequest
+	var req account.RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return

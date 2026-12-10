@@ -2,16 +2,16 @@ package handler
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
 
 type EmailConfigHandler struct {
-	svc *service.EmailConfigService
+	svc *account.EmailConfigService
 }
 
-func NewEmailConfigHandler(svc *service.EmailConfigService) *EmailConfigHandler {
+func NewEmailConfigHandler(svc *account.EmailConfigService) *EmailConfigHandler {
 	return &EmailConfigHandler{svc: svc}
 }
 
@@ -21,11 +21,11 @@ func (h *EmailConfigHandler) Get(c *gin.Context) {
 		pkg.HandleError(c, err)
 		return
 	}
-	pkg.Success(c, service.ToPublicEmailConfig(cfg, h.svc.IsVerificationAvailable()))
+	pkg.Success(c, account.ToPublicEmailConfig(cfg, h.svc.IsVerificationAvailable()))
 }
 
 func (h *EmailConfigHandler) Update(c *gin.Context) {
-	var req service.UpdateEmailConfigRequest
+	var req account.UpdateEmailConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
@@ -35,5 +35,5 @@ func (h *EmailConfigHandler) Update(c *gin.Context) {
 		pkg.HandleError(c, err)
 		return
 	}
-	pkg.Success(c, service.ToPublicEmailConfig(cfg, h.svc.IsVerificationAvailable()))
+	pkg.Success(c, account.ToPublicEmailConfig(cfg, h.svc.IsVerificationAvailable()))
 }

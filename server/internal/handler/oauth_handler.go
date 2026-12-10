@@ -14,7 +14,7 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/pkg/oauth"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
@@ -53,11 +53,11 @@ func decodeOAuthFlow(value string) (*oauthFlowState, error) {
 }
 
 type OAuthHandler struct {
-	oauthService *service.OAuthService
+	oauthService *account.OAuthService
 	cookie       *AuthCookieConfig
 }
 
-func NewOAuthHandler(oauthService *service.OAuthService, cookie *AuthCookieConfig) *OAuthHandler {
+func NewOAuthHandler(oauthService *account.OAuthService, cookie *AuthCookieConfig) *OAuthHandler {
 	if cookie == nil {
 		cookie = defaultAuthCookieConfig()
 	}
@@ -397,7 +397,7 @@ func (h *OAuthHandler) ListProviders(c *gin.Context) {
 }
 
 func (h *OAuthHandler) CreateProvider(c *gin.Context) {
-	var req service.CreateOAuthProviderRequest
+	var req account.CreateOAuthProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
@@ -415,7 +415,7 @@ func (h *OAuthHandler) CreateProvider(c *gin.Context) {
 }
 
 func (h *OAuthHandler) UpdateProvider(c *gin.Context) {
-	var req service.UpdateOAuthProviderRequest
+	var req account.UpdateOAuthProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return

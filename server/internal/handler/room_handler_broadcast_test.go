@@ -11,7 +11,9 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	domainsvc "GOSpeak/internal/service/domain"
+	"GOSpeak/internal/service/events"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -63,11 +65,11 @@ func TestRoomHandler_Create_BroadcastsRoomList(t *testing.T) {
 		c.Next()
 	})
 	broadcaster := &recordingEventBus{}
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new domain service: %v", err)
 	}
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, broadcaster, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, broadcaster, nil)
 	r.POST("/api/v1/room/create", h.Create)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/create", strings.NewReader(`{"name":"lobby","domain_uuid":"domain-a"}`))
@@ -82,7 +84,7 @@ func TestRoomHandler_Create_BroadcastsRoomList(t *testing.T) {
 	if code := intCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
-	if len(broadcaster.events) != 1 || broadcaster.events[0].event != service.EventRoomListChanged {
+	if len(broadcaster.events) != 1 || broadcaster.events[0].event != events.EventRoomListChanged {
 		t.Fatalf("expected room list changed event, got %v", broadcaster.events)
 	}
 	if broadcaster.events[0].payload.(map[string]string)["domain_uuid"] != "domain-a" {

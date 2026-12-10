@@ -3,16 +3,16 @@ package handler
 import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 )
 
 type DomainLayoutHandler struct {
-	svc *service.DomainLayoutService
+	svc *domain.DomainLayoutService
 }
 
-func NewDomainLayoutHandler(svc *service.DomainLayoutService) *DomainLayoutHandler {
+func NewDomainLayoutHandler(svc *domain.DomainLayoutService) *DomainLayoutHandler {
 	return &DomainLayoutHandler{svc: svc}
 }
 
@@ -36,7 +36,7 @@ func (h *DomainLayoutHandler) Save(c *gin.Context) {
 		pkg.Fail(c, pkg.INVALID_PARAMS, "not authenticated")
 		return
 	}
-	var layout service.Layout
+	var layout domain.Layout
 	if err := c.ShouldBindJSON(&layout); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return

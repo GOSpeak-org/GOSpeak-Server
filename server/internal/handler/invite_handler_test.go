@@ -10,7 +10,7 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -30,7 +30,7 @@ func (s stubInviteGlobalPerm) HasPermission(_, _ string) bool { return s.granted
 type inviteHandlerEnv struct {
 	router *gin.Engine
 	db     *gorm.DB
-	svc    *service.InviteService
+	svc    *domain.InviteService
 }
 
 func newInviteHandlerEnv(t *testing.T) *inviteHandlerEnv {
@@ -43,7 +43,7 @@ func newInviteHandlerEnv(t *testing.T) *inviteHandlerEnv {
 	if err := db.AutoMigrate(&model.Domain{}, &model.DomainMember{}, &model.DomainInvite{}, &model.DomainInviteRedemption{}, &model.DomainRole{}, &model.DomainRolePermission{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	svc := service.NewInviteService(
+	svc := domain.NewInviteService(
 		repository.NewDomainInviteRepository(db),
 		repository.NewDomainRepository(db),
 		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

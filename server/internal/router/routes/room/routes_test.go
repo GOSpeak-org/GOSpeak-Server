@@ -12,7 +12,8 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	domainsvc "GOSpeak/internal/service/domain"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -87,14 +88,14 @@ func TestRoomHandler_CRUD_AllowedThroughProtectedRoutesWithoutGlobalPermission(t
 		t.Fatalf("seed room: %v", err)
 	}
 
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 
 	if err != nil {
 
 		t.Fatalf("new domain service: %v", err)
 
 	}
-	h := handler.NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := handler.NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 
 	r := gin.New()
 	protected := r.Group("/room")

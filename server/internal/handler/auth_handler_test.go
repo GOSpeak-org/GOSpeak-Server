@@ -12,7 +12,7 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -29,7 +29,7 @@ func newTestAuthHandler(t *testing.T) *AuthHandler {
 	if err := db.AutoMigrate(&model.User{}); err != nil {
 		t.Fatalf("migrate user: %v", err)
 	}
-	return NewAuthHandler(service.NewAuthService(repository.NewUserRepository(db), nil, nil), defaultAuthCookieConfig(), nil)
+	return NewAuthHandler(account.NewAuthService(repository.NewUserRepository(db), nil, nil), defaultAuthCookieConfig(), nil)
 }
 
 func TestAuthHandler_Register_RejectsBotPrefixCaseInsensitive(t *testing.T) {
@@ -80,7 +80,7 @@ func TestAuthHandler_Login_SetsHttpOnlyCookies(t *testing.T) {
 		t.Fatalf("seed user: %v", err)
 	}
 
-	h := NewAuthHandler(service.NewAuthService(userRepo, nil, nil), defaultAuthCookieConfig(), nil)
+	h := NewAuthHandler(account.NewAuthService(userRepo, nil, nil), defaultAuthCookieConfig(), nil)
 	router := gin.New()
 	router.POST("/login", h.Login)
 
@@ -150,7 +150,7 @@ func TestAuthHandler_GetRefreshToken_ReadsRefreshCookie(t *testing.T) {
 		t.Fatalf("seed user: %v", err)
 	}
 
-	h := NewAuthHandler(service.NewAuthService(userRepo, nil, nil), defaultAuthCookieConfig(), nil)
+	h := NewAuthHandler(account.NewAuthService(userRepo, nil, nil), defaultAuthCookieConfig(), nil)
 	router := gin.New()
 	router.POST("/refresh_token", h.GetRefreshToken)
 
@@ -281,7 +281,7 @@ func TestAuthHandler_WithPermissionsUsesServerSource(t *testing.T) {
 	if err := permRepo.SeedRolePermissionsIfEmpty("admin", model.DefaultRolePermissions["admin"]); err != nil {
 		t.Fatalf("seed role permissions: %v", err)
 	}
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new permission service: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestAuthHandler_WithPermissionsUsesServerSource(t *testing.T) {
 	}
 
 	h := NewAuthHandler(nil, defaultAuthCookieConfig(), permSvc)
-	resp := &service.AuthResponse{User: model.User{Role: "admin"}}
+	resp := &account.AuthResponse{User: model.User{Role: "admin"}}
 	h.withPermissions(resp)
 
 	found := false

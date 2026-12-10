@@ -3,17 +3,18 @@ package handler
 import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 )
 
 type UserGroupHandler struct {
-	groupSvc *service.UserGroupService
-	userSvc  *service.UserService
+	groupSvc *domain.UserGroupService
+	userSvc  *account.UserService
 }
 
-func NewUserGroupHandler(groupSvc *service.UserGroupService, userSvc *service.UserService) *UserGroupHandler {
+func NewUserGroupHandler(groupSvc *domain.UserGroupService, userSvc *account.UserService) *UserGroupHandler {
 	return &UserGroupHandler{groupSvc: groupSvc, userSvc: userSvc}
 }
 

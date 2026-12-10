@@ -3,7 +3,7 @@ package handler
 import (
 	"GOSpeak/internal/livekitproxy"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/room"
 	"GOSpeak/internal/sfu"
 
 	"github.com/gin-gonic/gin"
@@ -15,11 +15,11 @@ type SFUSwitchNotifier interface {
 }
 
 type SFUConfigHandler struct {
-	svc      *service.SFUConfigService
+	svc      *room.SFUConfigService
 	notifier SFUSwitchNotifier
 }
 
-func NewSFUConfigHandler(svc *service.SFUConfigService, notifier SFUSwitchNotifier) *SFUConfigHandler {
+func NewSFUConfigHandler(svc *room.SFUConfigService, notifier SFUSwitchNotifier) *SFUConfigHandler {
 	return &SFUConfigHandler{svc: svc, notifier: notifier}
 }
 
@@ -30,7 +30,7 @@ func (h *SFUConfigHandler) Get(c *gin.Context) {
 		pkg.HandleError(c, err)
 		return
 	}
-	pkg.Success(c, service.ToPublicSFUConfig(cfg))
+	pkg.Success(c, room.ToPublicSFUConfig(cfg))
 }
 
 // GetProvider 返回指定 provider 的配置（密钥已脱敏）。
@@ -41,13 +41,13 @@ func (h *SFUConfigHandler) GetProvider(c *gin.Context) {
 		pkg.HandleError(c, err)
 		return
 	}
-	pkg.Success(c, service.ToPublicSFUConfig(cfg))
+	pkg.Success(c, room.ToPublicSFUConfig(cfg))
 }
 
 // Update 更新指定 provider 的配置，并将其设为当前激活。
 // 请求中密钥字段为空时保留旧值，响应中密钥已脱敏。
 func (h *SFUConfigHandler) Update(c *gin.Context) {
-	var req service.UpdateSFUConfigRequest
+	var req room.UpdateSFUConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
@@ -60,7 +60,7 @@ func (h *SFUConfigHandler) Update(c *gin.Context) {
 	if h.notifier != nil {
 		h.notifier.ForceSFUProviderSwitch(cfg.Provider)
 	}
-	pkg.Success(c, service.ToPublicSFUConfig(cfg))
+	pkg.Success(c, room.ToPublicSFUConfig(cfg))
 }
 
 // GetEffective 返回实际生效的配置视图（含来源标注与浏览器连接地址）。
@@ -87,7 +87,7 @@ func (h *SFUConfigHandler) ListProviders(c *gin.Context) {
 		return
 	}
 	pkg.Success(c, gin.H{
-		"providers":    service.ToPublicSFUConfigs(cfgs),
+		"providers":    room.ToPublicSFUConfigs(cfgs),
 		"active":       active,
 		"capabilities": sfu.AllProviderCapabilities(),
 	})

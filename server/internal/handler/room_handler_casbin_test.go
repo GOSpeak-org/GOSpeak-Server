@@ -9,7 +9,8 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	domainsvc "GOSpeak/internal/service/domain"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -21,7 +22,7 @@ type roomCasbinDTO struct {
 	Name string `json:"name"`
 }
 
-func newRoomCasbinEnv(t *testing.T) (*gorm.DB, *model.Domain, *service.DomainService, uint) {
+func newRoomCasbinEnv(t *testing.T) (*gorm.DB, *model.Domain, *domainsvc.DomainService, uint) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -68,7 +69,7 @@ func newRoomCasbinEnv(t *testing.T) (*gorm.DB, *model.Domain, *service.DomainSer
 		t.Fatalf("create room: %v", err)
 	}
 
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 
 	if err != nil {
 
@@ -83,7 +84,7 @@ func TestRoomRoutes_PlatformAdminManagesForeignDomain(t *testing.T) {
 	t.Cleanup(func() { middleware.SetDomainChecker(nil) })
 
 	db, domain, domainSvc, roomID := newRoomCasbinEnv(t)
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "platform-admin")
@@ -143,7 +144,7 @@ func TestRoomRoutes_DomainOwnerManagesForeignCreatedRoom(t *testing.T) {
 	middleware.SetDomainChecker(domainSvc.IsMember)
 	t.Cleanup(func() { middleware.SetDomainChecker(nil) })
 
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "owner-human")
@@ -173,7 +174,7 @@ func TestRoomRoutes_BotAdminTokenDoesNotInheritPlatformAdmin(t *testing.T) {
 	middleware.SetDomainChecker(func(_, _ string) bool { return true })
 	t.Cleanup(func() { middleware.SetDomainChecker(nil) })
 
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "bot-admin")

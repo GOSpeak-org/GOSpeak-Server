@@ -15,7 +15,7 @@ import (
 	"GOSpeak/internal/livekitproxy"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/livekit/protocol/auth"
@@ -33,7 +33,7 @@ const (
 )
 
 type SignalHandler struct {
-	sfuSvc *service.SFUService
+	sfuSvc *room.SFUService
 
 	jobs livekitJobPublisher
 
@@ -41,7 +41,7 @@ type SignalHandler struct {
 	resolveLiveKitKey    func() string
 }
 
-func NewSignalHandler(sfuSvc *service.SFUService, jobs livekitJobPublisher, resolveLiveKitSecret, resolveLiveKitKey func() string) *SignalHandler {
+func NewSignalHandler(sfuSvc *room.SFUService, jobs livekitJobPublisher, resolveLiveKitSecret, resolveLiveKitKey func() string) *SignalHandler {
 	return &SignalHandler{
 		sfuSvc:               sfuSvc,
 		jobs:                 jobs,

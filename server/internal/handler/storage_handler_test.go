@@ -15,7 +15,7 @@ import (
 	"GOSpeak/internal/config"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/infra"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -43,7 +43,7 @@ func newStorageTestHandler(t *testing.T) (*StorageHandler, string) {
 		t.Fatalf("migrate storage config: %v", err)
 	}
 	localDir := t.TempDir()
-	svc := service.NewStorageService(repository.NewStorageConfigRepository(db), &config.Config{
+	svc := infra.NewStorageService(repository.NewStorageConfigRepository(db), &config.Config{
 		StorageType:       "local",
 		StoragePathPrefix: "uploads/",
 		StorageLocalDir:   localDir,

@@ -13,14 +13,15 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
-func setupDomainHandlerTestDB(t *testing.T) (*gorm.DB, *service.DomainService) {
+func setupDomainHandlerTestDB(t *testing.T) (*gorm.DB, *domain.DomainService) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -37,18 +38,18 @@ func setupDomainHandlerTestDB(t *testing.T) (*gorm.DB, *service.DomainService) {
 	}
 	domainRepo := repository.NewDomainRepository(db)
 	domainRoleRepo := repository.NewDomainRoleRepository(db)
-	domainSvc, err := service.NewDomainService(domainRepo, domainRoleRepo, nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domain.NewDomainService(domainRepo, domainRoleRepo, nil, repository.NewDomainCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new domain service: %v", err)
 	}
 	return db, domainSvc
 }
 
-func setupDomainHandlerRouter(t *testing.T, domainSvc *service.DomainService) *gin.Engine {
+func setupDomainHandlerRouter(t *testing.T, domainSvc *domain.DomainService) *gin.Engine {
 	return setupDomainHandlerRouterWithPermSvc(t, domainSvc, nil)
 }
 
-func setupDomainHandlerRouterWithPermSvc(t *testing.T, domainSvc *service.DomainService, permSvc *service.PermissionService) *gin.Engine {
+func setupDomainHandlerRouterWithPermSvc(t *testing.T, domainSvc *domain.DomainService, permSvc *account.PermissionService) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -693,7 +694,7 @@ func TestDomainHandler_Update_AllowsGlobalPermissionFallback(t *testing.T) {
 	if err := permRepo.SeedRolePermissionsIfEmpty("platform-admin", []string{model.PermDomainManage}); err != nil {
 		t.Fatalf("seed role permission: %v", err)
 	}
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new permission service: %v", err)
 	}

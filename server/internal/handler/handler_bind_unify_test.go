@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/infra"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -83,7 +83,7 @@ func TestPluginHandler_Install_RejectsMalformedJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	h := NewPluginHandler(service.NewPluginService(db, nil))
+	h := NewPluginHandler(infra.NewPluginService(db, nil))
 	resp := postJSONBody(t, "/plugin/install", h.Install, "{not-json")
 	if resp.Code != pkg.INVALID_PARAMS {
 		t.Fatalf("expected INVALID_PARAMS, got code=%d msg=%q", resp.Code, resp.Msg)

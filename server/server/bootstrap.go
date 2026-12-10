@@ -3,7 +3,7 @@ package server
 import (
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+		"GOSpeak/internal/service/room"
 
 	"gorm.io/gorm"
 )
@@ -16,7 +16,7 @@ func seedControlPlane(
 	roleRepo *repository.RoleRepository,
 	userRepo *repository.UserRepository,
 	permRepo *repository.PermissionRepository,
-	sfuConfigSvc *service.SFUConfigService,
+	sfuConfigSvc *room.SFUConfigService,
 ) error {
 	seedRoles(roleRepo)
 	adminUUID := seedAdminUser(userRepo)

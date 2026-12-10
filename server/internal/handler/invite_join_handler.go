@@ -2,18 +2,18 @@ package handler
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 )
 
 // InviteJoinHandler 内联注册、加入、申请查询与撤销。
 type InviteJoinHandler struct {
-	joinSvc *service.InviteJoinService
+	joinSvc *domain.InviteJoinService
 	cookie  *AuthCookieConfig
 }
 
-func NewInviteJoinHandler(joinSvc *service.InviteJoinService, cookie *AuthCookieConfig) *InviteJoinHandler {
+func NewInviteJoinHandler(joinSvc *domain.InviteJoinService, cookie *AuthCookieConfig) *InviteJoinHandler {
 	if cookie == nil {
 		cookie = defaultAuthCookieConfig()
 	}
@@ -25,11 +25,11 @@ func NewInviteJoinHandler(joinSvc *service.InviteJoinService, cookie *AuthCookie
 // @Tags         邀请
 // @Accept       json
 // @Produce      json
-// @Param        request  body  service.InviteRegisterRequest  true  "邀请码与注册信息"
+// @Param        request  body  domain.InviteRegisterRequest  true  "邀请码与注册信息"
 // @Success      200  {object}  pkg.Response
 // @Router       /invite/register [post]
 func (h *InviteJoinHandler) Register(c *gin.Context) {
-	var req service.InviteRegisterRequest
+	var req domain.InviteRegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
@@ -63,7 +63,7 @@ func (h *InviteJoinHandler) Join(c *gin.Context) {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
 	}
-	resp, err := h.joinSvc.Join(currentUserUUID(c), &service.InviteJoinRequest{
+	resp, err := h.joinSvc.Join(currentUserUUID(c), &domain.InviteJoinRequest{
 		Code: req.Code, DomainUUID: req.DomainUUID,
 	})
 	if err != nil {

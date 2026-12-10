@@ -2,16 +2,16 @@ package handler
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
 
 type RoleHandler struct {
-	roleSvc *service.RoleService
+	roleSvc *account.RoleService
 }
 
-func NewRoleHandler(roleSvc *service.RoleService) *RoleHandler {
+func NewRoleHandler(roleSvc *account.RoleService) *RoleHandler {
 	return &RoleHandler{roleSvc: roleSvc}
 }
 

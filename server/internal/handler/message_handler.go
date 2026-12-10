@@ -7,29 +7,32 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/chat"
+	"GOSpeak/internal/service/domain"
+	"GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 )
 
 type MessageHandler struct {
-	msgSvc    *service.MessageService
-	permSvc   *service.PermissionService
-	roomSvc   *service.RoomService
-	domainSvc *service.DomainService
+	msgSvc    *chat.MessageService
+	permSvc   *account.PermissionService
+	roomSvc   *room.RoomService
+	domainSvc *domain.DomainService
 }
 
-func NewMessageHandler(msgSvc *service.MessageService, permSvc *service.PermissionService, roomSvc *service.RoomService, domainSvc *service.DomainService) *MessageHandler {
+func NewMessageHandler(msgSvc *chat.MessageService, permSvc *account.PermissionService, roomSvc *room.RoomService, domainSvc *domain.DomainService) *MessageHandler {
 	return &MessageHandler{msgSvc: msgSvc, permSvc: permSvc, roomSvc: roomSvc, domainSvc: domainSvc}
 }
 
-func messageActorFromContext(c *gin.Context) (service.MessageActor, bool) {
+func messageActorFromContext(c *gin.Context) (chat.MessageActor, bool) {
 	username := middleware.CurrentUsername(c)
 	userUUID := currentUserUUID(c)
 	if userUUID == "" {
-		return service.MessageActor{}, false
+		return chat.MessageActor{}, false
 	}
-	return service.MessageActor{Identity: username, UserUUID: userUUID}, true
+	return chat.MessageActor{Identity: username, UserUUID: userUUID}, true
 }
 
 func (h *MessageHandler) roomOf(c *gin.Context, roomUUID string) (*model.Room, bool) {

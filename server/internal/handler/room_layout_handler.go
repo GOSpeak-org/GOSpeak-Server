@@ -4,19 +4,21 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/domain"
+	"GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 )
 
 type RoomLayoutHandler struct {
-	svc       *service.RoomLayoutService
-	permSvc   *service.PermissionService
-	domainSvc *service.DomainService
+	svc       *room.RoomLayoutService
+	permSvc   *account.PermissionService
+	domainSvc *domain.DomainService
 	onSaved   func(domainUUID string)
 }
 
-func NewRoomLayoutHandler(svc *service.RoomLayoutService, permSvc *service.PermissionService, domainSvc *service.DomainService, onSaved func(string)) *RoomLayoutHandler {
+func NewRoomLayoutHandler(svc *room.RoomLayoutService, permSvc *account.PermissionService, domainSvc *domain.DomainService, onSaved func(string)) *RoomLayoutHandler {
 	return &RoomLayoutHandler{svc: svc, permSvc: permSvc, domainSvc: domainSvc, onSaved: onSaved}
 }
 
@@ -25,10 +27,10 @@ type roomLayoutGetReq struct {
 }
 
 type roomLayoutSaveReq struct {
-	DomainUUID         string                   `json:"domain_uuid" binding:"required"`
-	Groups             []service.RoomGroupInput `json:"groups"`
-	UngroupedPosition  int                      `json:"ungrouped_position"`
-	UngroupedRoomUUIDs []string                 `json:"ungrouped_room_uuids"`
+	DomainUUID         string                `json:"domain_uuid" binding:"required"`
+	Groups             []room.RoomGroupInput `json:"groups"`
+	UngroupedPosition  int                   `json:"ungrouped_position"`
+	UngroupedRoomUUIDs []string              `json:"ungrouped_room_uuids"`
 }
 
 func (h *RoomLayoutHandler) canManage(c *gin.Context, domainUUID string) bool {
@@ -47,7 +49,7 @@ func (h *RoomLayoutHandler) canManage(c *gin.Context, domainUUID string) bool {
 // @Accept json
 // @Produce json
 // @Param request body object true "域 UUID"
-// @Success 200 {object} service.LayoutView
+// @Success 200 {object} room.LayoutView
 // @Router /domain/room-layout/get [post]
 func (h *RoomLayoutHandler) Get(c *gin.Context) {
 	var req roomLayoutGetReq
@@ -69,7 +71,7 @@ func (h *RoomLayoutHandler) Get(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param request body object true "完整布局"
-// @Success 200 {object} service.LayoutView
+// @Success 200 {object} room.LayoutView
 // @Router /domain/room-layout/save [post]
 func (h *RoomLayoutHandler) Save(c *gin.Context) {
 	var req roomLayoutSaveReq

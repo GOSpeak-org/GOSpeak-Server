@@ -7,18 +7,18 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
 
 type UserHandler struct {
-	userService *service.UserService
-	permSvc     *service.PermissionService
+	userService *account.UserService
+	permSvc     *account.PermissionService
 	auditor     *audit.Service
 }
 
-func NewUserHandler(userService *service.UserService, permSvc *service.PermissionService, auditor *audit.Service) *UserHandler {
+func NewUserHandler(userService *account.UserService, permSvc *account.PermissionService, auditor *audit.Service) *UserHandler {
 	return &UserHandler{userService: userService, permSvc: permSvc, auditor: auditor}
 }
 

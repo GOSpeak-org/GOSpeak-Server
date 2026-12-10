@@ -7,7 +7,8 @@ import (
 	"GOSpeak/internal/audit"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/chat"
 	"GOSpeak/internal/signal"
 
 	"github.com/gin-gonic/gin"
@@ -20,13 +21,13 @@ type MuteBroadcaster interface {
 }
 
 type MuteHandler struct {
-	muteSvc     *service.MuteService
-	userSvc     *service.UserService
+	muteSvc     *chat.MuteService
+	userSvc     *account.UserService
 	broadcaster MuteBroadcaster
 	auditor     *audit.Service
 }
 
-func NewMuteHandler(muteSvc *service.MuteService, userSvc *service.UserService, broadcaster MuteBroadcaster, auditor *audit.Service) *MuteHandler {
+func NewMuteHandler(muteSvc *chat.MuteService, userSvc *account.UserService, broadcaster MuteBroadcaster, auditor *audit.Service) *MuteHandler {
 	return &MuteHandler{muteSvc: muteSvc, userSvc: userSvc, broadcaster: broadcaster, auditor: auditor}
 }
 

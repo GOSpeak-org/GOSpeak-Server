@@ -10,7 +10,7 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/plugin"
 	"GOSpeak/internal/plugin/gen"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/infra"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -65,7 +65,7 @@ func (f *fakePluginManager) RuntimeInstall(_ context.Context, kind, version, mir
 
 func (f *fakePluginManager) RuntimeList(_ context.Context, kind string) ([]*gen.RuntimeVersion, error) {
 	if kind == "python" {
-		return nil, service.PluginUnsupported
+		return nil, infra.PluginUnsupported
 	}
 	return []*gen.RuntimeVersion{{Kind: "node", Version: "v20.19.0", Active: true}}, nil
 }
@@ -82,7 +82,7 @@ func newPluginTestEnv(t *testing.T) (*gin.Engine, *fakePluginManager, *gorm.DB, 
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&model.PluginRegistration{}, &model.PluginConfig{}))
 	mgr := &fakePluginManager{}
-	h := NewPluginHandler(service.NewPluginService(db, mgr))
+	h := NewPluginHandler(infra.NewPluginService(db, mgr))
 	r := gin.New()
 	r.GET("/list", h.List)
 	r.POST("/install", h.Install)
@@ -206,7 +206,7 @@ func TestPluginRequiresManager(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	h := NewPluginHandler(service.NewPluginService(db, nil))
+	h := NewPluginHandler(infra.NewPluginService(db, nil))
 	r := gin.New()
 	r.POST("/install", h.Install)
 	w := postJSON(r, "/install", `{"source":"x"}`)

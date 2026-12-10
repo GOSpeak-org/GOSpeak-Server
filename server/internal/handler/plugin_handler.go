@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/infra"
 
 	"github.com/gin-gonic/gin"
 )
@@ -19,11 +19,11 @@ type PluginRuntimeStatus struct {
 
 // PluginHandler 提供插件生命周期、配置与运行时的管理入口。
 type PluginHandler struct {
-	svc           *service.PluginService
+	svc           *infra.PluginService
 	runtimeStatus func() PluginRuntimeStatus
 }
 
-func NewPluginHandler(svc *service.PluginService) *PluginHandler {
+func NewPluginHandler(svc *infra.PluginService) *PluginHandler {
 	return &PluginHandler{svc: svc}
 }
 

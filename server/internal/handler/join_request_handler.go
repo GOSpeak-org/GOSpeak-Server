@@ -3,19 +3,19 @@ package handler
 import (
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 )
 
 // JoinRequestHandler 域加入申请的管理端端点。
 type JoinRequestHandler struct {
-	svc       *service.JoinRequestService
+	svc       *domain.JoinRequestService
 	domainSvc domainPermissionChecker
 	permSvc   globalPermissionChecker
 }
 
-func NewJoinRequestHandler(svc *service.JoinRequestService, domainSvc domainPermissionChecker, permSvc globalPermissionChecker) *JoinRequestHandler {
+func NewJoinRequestHandler(svc *domain.JoinRequestService, domainSvc domainPermissionChecker, permSvc globalPermissionChecker) *JoinRequestHandler {
 	return &JoinRequestHandler{svc: svc, domainSvc: domainSvc, permSvc: permSvc}
 }
 

@@ -3,16 +3,16 @@ package handler
 import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/chat"
 
 	"github.com/gin-gonic/gin"
 )
 
 type ConversationHandler struct {
-	svc *service.ConversationService
+	svc *chat.ConversationService
 }
 
-func NewConversationHandler(svc *service.ConversationService) *ConversationHandler {
+func NewConversationHandler(svc *chat.ConversationService) *ConversationHandler {
 	return &ConversationHandler{svc: svc}
 }
 

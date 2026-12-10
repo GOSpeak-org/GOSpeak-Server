@@ -9,7 +9,7 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -26,7 +26,7 @@ func (s *stubReviewPerm) HasDomainPermission(domainUUID, userUUID, permCode stri
 type joinRequestHandlerEnv struct {
 	router *gin.Engine
 	db     *gorm.DB
-	svc    *service.JoinRequestService
+	svc    *domain.JoinRequestService
 }
 
 func newJoinRequestHandlerEnv(t *testing.T, granted bool) *joinRequestHandlerEnv {
@@ -44,7 +44,7 @@ func newJoinRequestHandlerEnv(t *testing.T, granted bool) *joinRequestHandlerEnv
 		t.Fatalf("migrate: %v", err)
 	}
 	domainRepo := repository.NewDomainRepository(db)
-	svc := service.NewJoinRequestService(repository.NewDBTxRunner(db), repository.NewDomainJoinRequestRepository(db), domainRepo, repository.NewUserRepository(db))
+	svc := domain.NewJoinRequestService(repository.NewDBTxRunner(db), repository.NewDomainJoinRequestRepository(db), domainRepo, repository.NewUserRepository(db))
 	h := NewJoinRequestHandler(svc, &stubReviewPerm{granted: granted}, nil)
 
 	r := gin.New()

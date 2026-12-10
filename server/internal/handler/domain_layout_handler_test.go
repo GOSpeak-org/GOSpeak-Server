@@ -3,7 +3,7 @@ package handler
 import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/domain"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,8 +20,8 @@ type domainLayoutResponse struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
 	Data struct {
-		Groups []service.LayoutGroup `json:"groups"`
-		Items  []service.LayoutItem  `json:"items"`
+		Groups []domain.LayoutGroup `json:"groups"`
+		Items  []domain.LayoutItem  `json:"items"`
 	} `json:"data"`
 }
 
@@ -42,7 +42,7 @@ func setupDomainLayoutHandler(t *testing.T) (*gin.Engine, *gorm.DB) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	h := NewDomainLayoutHandler(service.NewDomainLayoutService(repository.NewUserDomainLayoutRepository(db)))
+	h := NewDomainLayoutHandler(domain.NewDomainLayoutService(repository.NewUserDomainLayoutRepository(db)))
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("user_uuid", c.GetHeader("X-User-UUID"))

@@ -3,16 +3,16 @@ package handler
 import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
 
 type PushTokenHandler struct {
-	svc *service.PushTokenService
+	svc *account.PushTokenService
 }
 
-func NewPushTokenHandler(svc *service.PushTokenService) *PushTokenHandler {
+func NewPushTokenHandler(svc *account.PushTokenService) *PushTokenHandler {
 	return &PushTokenHandler{svc: svc}
 }
 

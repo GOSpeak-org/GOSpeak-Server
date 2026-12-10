@@ -3,7 +3,7 @@ package handler
 import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/room"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +19,7 @@ func TestRoomLayoutHandler_Get(t *testing.T) {
 	db, _ := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	db.AutoMigrate(&model.Room{}, &model.DomainRoomGroup{}, &model.DomainRoomLayout{})
 	db.Create(&model.Room{Name: "a", DomainUUID: "domain-a", UUID: "room-a"})
-	h := NewRoomLayoutHandler(service.NewRoomLayoutService(repository.NewRoomLayoutRepository(db)), nil, nil, nil)
+	h := NewRoomLayoutHandler(room.NewRoomLayoutService(repository.NewRoomLayoutRepository(db)), nil, nil, nil)
 
 	r := gin.New()
 	r.POST("/get", h.Get)

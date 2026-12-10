@@ -6,22 +6,23 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/domain"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
 type DomainHandler struct {
-	domainSvc      *service.DomainService
-	permSvc        *service.PermissionService
+	domainSvc      *domain.DomainService
+	permSvc        *account.PermissionService
 	onDomainDelete func(string)
 	onDomainKick   func(domainUUID, userUUID string)
 	auditor        *audit.Service
 	onDomainLeave  func(domainUUID, userUUID string)
 }
 
-func NewDomainHandler(domainSvc *service.DomainService, permSvc *service.PermissionService, auditor *audit.Service, onDomainKick func(domainUUID, userUUID string), onDomainLeave func(domainUUID, userUUID string), onDomainDelete func(serverUUID string)) *DomainHandler {
+func NewDomainHandler(domainSvc *domain.DomainService, permSvc *account.PermissionService, auditor *audit.Service, onDomainKick func(domainUUID, userUUID string), onDomainLeave func(domainUUID, userUUID string), onDomainDelete func(serverUUID string)) *DomainHandler {
 	return &DomainHandler{
 		domainSvc:      domainSvc,
 		permSvc:        permSvc,

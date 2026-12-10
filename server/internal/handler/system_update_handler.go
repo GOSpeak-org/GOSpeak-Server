@@ -7,7 +7,7 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/infra"
 )
 
 // SystemUpdateHandler 服务端更新检查（仅 admin）。
@@ -15,10 +15,10 @@ import (
 // 与桌面端更新体系独立：桌面端走 MyGo 签名更新（app/desktop/updater.go），
 // 这里只提供主体服务端（v* 发布）的版本比对与发布说明查看，不涉及安装。
 type SystemUpdateHandler struct {
-	svc *service.SystemUpdateService
+	svc *infra.SystemUpdateService
 }
 
-func NewSystemUpdateHandler(svc *service.SystemUpdateService) *SystemUpdateHandler {
+func NewSystemUpdateHandler(svc *infra.SystemUpdateService) *SystemUpdateHandler {
 	return &SystemUpdateHandler{svc: svc}
 }
 

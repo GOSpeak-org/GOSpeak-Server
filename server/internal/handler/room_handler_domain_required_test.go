@@ -10,7 +10,8 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	domainsvc "GOSpeak/internal/service/domain"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -37,7 +38,7 @@ func TestRoomHandler_Create_RejectsMissingOrBlankDomainUUID(t *testing.T) {
 		c.Set("user_uuid", "user-1")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
 	r.POST("/api/v1/room/create", h.Create)
 
 	for _, body := range []string{
@@ -99,11 +100,11 @@ func TestRoomHandler_Create_UsesRequestBodyDomainUUID(t *testing.T) {
 		c.Set("user_uuid", "user-1")
 		c.Next()
 	})
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new domain service: %v", err)
 	}
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r.POST("/api/v1/room/create", h.Create)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/create", strings.NewReader(`{"name":"lobby","domain_uuid":"domain-a"}`))
@@ -148,7 +149,7 @@ func TestRoomHandler_Create_RejectsDomainUUIDMismatch(t *testing.T) {
 		c.Set("domain_uuid", "domain-b")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
 	r.POST("/api/v1/room/create", h.Create)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/create", strings.NewReader(`{"name":"lobby","domain_uuid":"domain-a"}`))

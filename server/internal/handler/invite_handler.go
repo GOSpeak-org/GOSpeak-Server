@@ -5,19 +5,19 @@ import (
 
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/domain"
 
 	"github.com/gin-gonic/gin"
 )
 
 // InviteHandler 邀请码管理端与公开预览端点。
 type InviteHandler struct {
-	svc       *service.InviteService
+	svc       *domain.InviteService
 	domainSvc domainPermissionChecker
 	permSvc   globalPermissionChecker
 }
 
-func NewInviteHandler(svc *service.InviteService, domainSvc domainPermissionChecker, permSvc globalPermissionChecker) *InviteHandler {
+func NewInviteHandler(svc *domain.InviteService, domainSvc domainPermissionChecker, permSvc globalPermissionChecker) *InviteHandler {
 	return &InviteHandler{svc: svc, domainSvc: domainSvc, permSvc: permSvc}
 }
 

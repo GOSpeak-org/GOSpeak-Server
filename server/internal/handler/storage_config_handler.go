@@ -2,7 +2,7 @@ package handler
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/infra"
 
 	"github.com/gin-gonic/gin"
 )
@@ -22,7 +22,7 @@ func (h *StorageHandler) GetConfig(c *gin.Context) {
 		return
 	}
 
-	pkg.Success(c, service.ToPublicStorageConfig(cfg))
+	pkg.Success(c, infra.ToPublicStorageConfig(cfg))
 }
 
 // TestConfig
@@ -32,11 +32,11 @@ func (h *StorageHandler) GetConfig(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Security     BearerAuth
-// @Param        body  body  service.UpdateStorageConfigRequest  true  "配置请求"
+// @Param        body  body  infra.UpdateStorageConfigRequest  true  "配置请求"
 // @Success      200   {object}  pkg.Response
 // @Router       /storage/test-config [post]
 func (h *StorageHandler) TestConfig(c *gin.Context) {
-	var req service.UpdateStorageConfigRequest
+	var req infra.UpdateStorageConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return
@@ -57,11 +57,11 @@ func (h *StorageHandler) TestConfig(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Security     BearerAuth
-// @Param        body  body  service.UpdateStorageConfigRequest  true  "配置请求"
+// @Param        body  body  infra.UpdateStorageConfigRequest  true  "配置请求"
 // @Success      200   {object}  pkg.Response
 // @Router       /storage/update-config [post]
 func (h *StorageHandler) UpdateConfig(c *gin.Context) {
-	var req service.UpdateStorageConfigRequest
+	var req infra.UpdateStorageConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		pkg.Fail(c, pkg.INVALID_PARAMS, invalidBodyMsg)
 		return

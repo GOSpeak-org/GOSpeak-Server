@@ -2,7 +2,7 @@ package handler
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/infra"
 	"errors"
 	"io"
 	"net/http"
@@ -15,11 +15,11 @@ import (
 
 // StorageHandler 存储相关 handler
 type StorageHandler struct {
-	storageService *service.StorageService
+	storageService *infra.StorageService
 }
 
 // NewStorageHandler 创建存储 handler
-func NewStorageHandler(storageService *service.StorageService) *StorageHandler {
+func NewStorageHandler(storageService *infra.StorageService) *StorageHandler {
 	return &StorageHandler{storageService: storageService}
 }
 

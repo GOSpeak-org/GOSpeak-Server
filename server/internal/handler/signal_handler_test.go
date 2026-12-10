@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/room"
 	"GOSpeak/internal/sfu"
 
 	"github.com/gin-gonic/gin"
@@ -84,7 +84,7 @@ func setupRouter(sfu *mockSFU) *gin.Engine {
 func setupRouterFull(sfu *mockSFU, checker func(domainUUID, userUUID string) bool) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	svc := service.NewSFUService(sfu, nil, checker)
+	svc := room.NewSFUService(sfu, nil, checker)
 	h := NewSignalHandler(svc, nil, nil, nil)
 	// 模拟 JWTAuth 注入 username
 	r.Use(func(c *gin.Context) {
@@ -115,7 +115,7 @@ const testLiveKitKey = "APItestkey"
 func setupWebhookRouter(sfu *mockSFU, secret string, jobs livekitJobPublisher) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	h := NewSignalHandler(service.NewSFUService(sfu, nil, nil), jobs,
+	h := NewSignalHandler(room.NewSFUService(sfu, nil, nil), jobs,
 		func() string { return secret }, func() string { return testLiveKitKey })
 	r.POST("/webhook", h.LivekitWebhook)
 	return r
@@ -606,7 +606,7 @@ func TestLivekitWebhook_InvalidJSON(t *testing.T) {
 func setupWSEndpointRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	h := NewSignalHandler(service.NewSFUService(&mockSFU{}, nil, nil), nil, nil, nil)
+	h := NewSignalHandler(room.NewSFUService(&mockSFU{}, nil, nil), nil, nil, nil)
 	r.Use(func(c *gin.Context) {
 		c.Set("claims", &pkg.Claims{
 			Username: "user-1", DisplayName: "User 1", UserUUID: "u-1",

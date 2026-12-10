@@ -10,7 +10,7 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -29,7 +29,7 @@ func newUserHandlerForBindTest(t *testing.T) *UserHandler {
 	if err := db.AutoMigrate(&model.User{}); err != nil {
 		t.Fatalf("migrate user: %v", err)
 	}
-	return NewUserHandler(service.NewUserService(repository.NewUserRepository(db)), nil, nil)
+	return NewUserHandler(account.NewUserService(repository.NewUserRepository(db)), nil, nil)
 }
 
 func decodeBindResponse(t *testing.T, body []byte) pkg.Response {

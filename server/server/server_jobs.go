@@ -4,11 +4,11 @@ import (
 	"GOSpeak/internal/bus"
 	"GOSpeak/internal/jobs"
 	"GOSpeak/internal/logger"
-	"GOSpeak/internal/service"
+		"GOSpeak/internal/service/chat"
 	"GOSpeak/internal/signal"
 )
 
-func startJobConsumers(q *bus.JobQueue, instanceID string, hub *signal.Hub, messageSvc *service.MessageService, conversationSvc *service.ConversationService) {
+func startJobConsumers(q *bus.JobQueue, instanceID string, hub *signal.Hub, messageSvc *chat.MessageService, conversationSvc *chat.ConversationService) {
 	if q == nil {
 		return
 	}

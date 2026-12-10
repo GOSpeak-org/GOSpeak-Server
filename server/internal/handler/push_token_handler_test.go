@@ -10,7 +10,7 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -28,7 +28,7 @@ func newPushTokenHandlerEnv(t *testing.T) (*gin.Engine, *gorm.DB) {
 	if err := db.AutoMigrate(&model.PushToken{}); err != nil {
 		t.Fatal(err)
 	}
-	svc := service.NewPushTokenService(repository.NewPushTokenRepository(db))
+	svc := account.NewPushTokenService(repository.NewPushTokenRepository(db))
 	h := NewPushTokenHandler(svc)
 
 	r := gin.New()

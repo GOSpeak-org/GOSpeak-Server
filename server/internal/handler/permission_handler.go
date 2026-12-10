@@ -2,16 +2,16 @@ package handler
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
 
 type PermissionHandler struct {
-	permSvc *service.PermissionService
+	permSvc *account.PermissionService
 }
 
-func NewPermissionHandler(permSvc *service.PermissionService) *PermissionHandler {
+func NewPermissionHandler(permSvc *account.PermissionService) *PermissionHandler {
 	return &PermissionHandler{permSvc: permSvc}
 }
 

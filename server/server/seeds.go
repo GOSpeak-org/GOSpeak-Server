@@ -5,7 +5,7 @@ import (
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+		"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -61,7 +61,7 @@ func wsAllowedOrigins(cfg *config.Config) []string {
 }
 
 func seedAdminUser(userRepo *repository.UserRepository) string {
-	hashedPwd, err := bcrypt.GenerateFromPassword([]byte(service.DefaultAdminPassword), bcrypt.DefaultCost)
+	hashedPwd, err := bcrypt.GenerateFromPassword([]byte(account.DefaultAdminPassword), bcrypt.DefaultCost)
 	if err != nil {
 		logger.WithComponent("Seed").Errorf("生成密码哈希失败: %v", err)
 		return ""
@@ -82,7 +82,7 @@ func seedAdminUser(userRepo *repository.UserRepository) string {
 		logger.WithComponent("Seed").Errorf("创建管理员用户失败: %v", err)
 		return ""
 	}
-	logger.WithComponent("Seed").Infof("已创建管理员用户: admin / %s", service.DefaultAdminPassword)
+	logger.WithComponent("Seed").Infof("已创建管理员用户: admin / %s", account.DefaultAdminPassword)
 	return admin.UUID
 }
 

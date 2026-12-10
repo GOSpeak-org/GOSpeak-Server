@@ -2,16 +2,16 @@ package handler
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 )
 
 type EmailVerificationHandler struct {
-	svc *service.EmailVerificationService
+	svc *account.EmailVerificationService
 }
 
-func NewEmailVerificationHandler(svc *service.EmailVerificationService) *EmailVerificationHandler {
+func NewEmailVerificationHandler(svc *account.EmailVerificationService) *EmailVerificationHandler {
 	return &EmailVerificationHandler{svc: svc}
 }
 

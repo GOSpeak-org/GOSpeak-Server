@@ -10,7 +10,9 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	domainsvc "GOSpeak/internal/service/domain"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -55,11 +57,11 @@ func TestRoomHandler_List_FiltersDomainUUID(t *testing.T) {
 		c.Set("domain_uuid", "domain-a")
 		c.Next()
 	})
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new domain service: %v", err)
 	}
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r.POST("/api/v1/room/list", h.List)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/list", strings.NewReader(`{"domain_uuid":"domain-a"}`))
@@ -108,7 +110,7 @@ func TestRoomHandler_List_InvalidJSONRejected(t *testing.T) {
 		c.Set("domain_uuid", "domain-a")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
 	r.POST("/api/v1/room/list", h.List)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/list", strings.NewReader(`{invalid`))
@@ -156,11 +158,11 @@ func TestRoomHandler_Create_PersistsDomainUUID(t *testing.T) {
 		c.Set("domain_uuid", "domain-a")
 		c.Next()
 	})
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new domain service: %v", err)
 	}
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r.POST("/api/v1/room/create", h.Create)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/create", strings.NewReader(`{"name":"lobby","domain_uuid":"domain-a"}`))
@@ -218,7 +220,7 @@ func TestRoomHandler_List_NoDomainUUID_OnlyPlatformRooms(t *testing.T) {
 	if err := permRepo.SeedRolePermissionsIfEmpty("user", []string{model.PermRoomRead}); err != nil {
 		t.Fatalf("seed global role permission: %v", err)
 	}
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new permission service: %v", err)
 	}
@@ -236,7 +238,7 @@ func TestRoomHandler_List_NoDomainUUID_OnlyPlatformRooms(t *testing.T) {
 		c.Set("role", "user")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), permSvc, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), permSvc, nil, nil, nil)
 	r.POST("/api/v1/room/list", h.List)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/list", strings.NewReader(`{}`))
@@ -285,7 +287,7 @@ func TestRoomHandler_Create_RejectsNonDomainMember(t *testing.T) {
 		c.Set("domain_uuid", "domain-a")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
 	r.POST("/api/v1/room/create", h.Create)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/create", strings.NewReader(`{"name":"lobby","domain_uuid":"domain-a"}`))
@@ -322,7 +324,7 @@ func TestRoomHandler_List_RejectsNonDomainMember(t *testing.T) {
 		c.Set("domain_uuid", "domain-a")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
 	r.POST("/api/v1/room/list", h.List)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/list", strings.NewReader(`{"domain_uuid":"domain-a"}`))
@@ -363,7 +365,7 @@ func TestRoomHandler_CRUD_RejectsNonDomainMember(t *testing.T) {
 		c.Set("role", "user")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, nil, nil, nil)
 	r.POST("/api/v1/room/get", h.Get)
 	r.POST("/api/v1/room/update", h.Update)
 	r.POST("/api/v1/room/delete", h.Delete)
@@ -422,7 +424,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 			t.Fatalf("seed room: %v", err)
 		}
 		domainRoleRepo := repository.NewDomainRoleRepository(db)
-		domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), domainRoleRepo, nil, repository.NewDomainCasbinAdapter(db))
+		domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), domainRoleRepo, nil, repository.NewDomainCasbinAdapter(db))
 		if err != nil {
 			t.Fatalf("new domain service: %v", err)
 		}
@@ -436,7 +438,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 			c.Set("role", "user")
 			c.Next()
 		})
-		h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+		h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 		r.POST("/api/v1/room/delete", h.Delete)
 		return r
 	}
@@ -450,7 +452,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 	}
 
 	t.Run("普通域成员不能删除他人创建的房间", func(t *testing.T) {
-		w := performDelete(newEnv(t, service.DomainRoleMember, "member-1", "creator-1"))
+		w := performDelete(newEnv(t, domainsvc.DomainRoleMember, "member-1", "creator-1"))
 		var resp map[string]interface{}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
@@ -461,7 +463,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 	})
 
 	t.Run("域 owner 可以删除他人创建的房间", func(t *testing.T) {
-		w := performDelete(newEnv(t, service.DomainRoleOwner, "owner-1", "creator-1"))
+		w := performDelete(newEnv(t, domainsvc.DomainRoleOwner, "owner-1", "creator-1"))
 		var resp map[string]interface{}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
@@ -472,7 +474,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 	})
 
 	t.Run("域 admin 可以删除他人创建的房间", func(t *testing.T) {
-		w := performDelete(newEnv(t, service.DomainRoleAdmin, "admin-1", "creator-1"))
+		w := performDelete(newEnv(t, domainsvc.DomainRoleAdmin, "admin-1", "creator-1"))
 		var resp map[string]interface{}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
@@ -483,7 +485,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 	})
 
 	t.Run("创建者本人可以删除自己创建的房间", func(t *testing.T) {
-		w := performDelete(newEnv(t, service.DomainRoleMember, "creator-1", "creator-1"))
+		w := performDelete(newEnv(t, domainsvc.DomainRoleMember, "creator-1", "creator-1"))
 		var resp map[string]interface{}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
@@ -528,7 +530,7 @@ func TestRoomHandler_Delete_AllowsDomainRolePermission(t *testing.T) {
 		t.Fatalf("seed room: %v", err)
 	}
 
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 
 	if err != nil {
 
@@ -542,7 +544,7 @@ func TestRoomHandler_Delete_AllowsDomainRolePermission(t *testing.T) {
 		c.Set("role", "user")
 		c.Next()
 	})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r.POST("/api/v1/room/delete", h.Delete)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/room/delete", strings.NewReader(`{"id":1}`))

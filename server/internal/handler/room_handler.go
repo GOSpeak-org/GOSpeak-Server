@@ -13,7 +13,10 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/domain"
+	"GOSpeak/internal/service/events"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 )
@@ -24,14 +27,14 @@ type cacheBus interface {
 }
 
 type RoomHandler struct {
-	roomSvc   *service.RoomService
-	permSvc   *service.PermissionService
-	domainSvc *service.DomainService
+	roomSvc   *roomsvc.RoomService
+	permSvc   *account.PermissionService
+	domainSvc *domain.DomainService
 	eventBus  cacheBus
 	auditor   *audit.Service
 }
 
-func NewRoomHandler(roomSvc *service.RoomService, permSvc *service.PermissionService, domainSvc *service.DomainService, eventBus cacheBus, auditor *audit.Service) *RoomHandler {
+func NewRoomHandler(roomSvc *roomsvc.RoomService, permSvc *account.PermissionService, domainSvc *domain.DomainService, eventBus cacheBus, auditor *audit.Service) *RoomHandler {
 	return &RoomHandler{roomSvc: roomSvc, permSvc: permSvc, domainSvc: domainSvc, eventBus: eventBus, auditor: auditor}
 }
 
@@ -42,7 +45,7 @@ func (h *RoomHandler) notifyRoomListChanged(domainUUID string) {
 		return
 	}
 	payload := map[string]string{"domain_uuid": domainUUID}
-	if err := h.eventBus.PublishInternal(context.Background(), service.EventRoomListChanged, payload); err != nil {
+	if err := h.eventBus.PublishInternal(context.Background(), events.EventRoomListChanged, payload); err != nil {
 		logger.WithComponent("Room").Warnf("publish room list changed: %v", err)
 	}
 }
@@ -158,7 +161,7 @@ func (h *RoomHandler) Create(c *gin.Context) {
 
 	h.notifyRoomListChanged(domainUUID)
 
-	pkg.Success(c, service.RoomToDTO(room))
+	pkg.Success(c, roomsvc.RoomToDTO(room))
 }
 
 // Get
@@ -197,7 +200,7 @@ func (h *RoomHandler) Get(c *gin.Context) {
 		return
 	}
 
-	pkg.Success(c, service.RoomToDTO(room))
+	pkg.Success(c, roomsvc.RoomToDTO(room))
 }
 
 // List
@@ -253,7 +256,7 @@ func (h *RoomHandler) List(c *gin.Context) {
 	}
 
 	pkg.Success(c, gin.H{
-		"rooms": service.RoomsToDTOs(rooms),
+		"rooms": roomsvc.RoomsToDTOs(rooms),
 		"total": total,
 		"page":  req.Page,
 		"size":  req.PageSize,
@@ -323,7 +326,7 @@ func (h *RoomHandler) Update(c *gin.Context) {
 		return
 	}
 
-	pkg.Success(c, service.RoomToDTO(room))
+	pkg.Success(c, roomsvc.RoomToDTO(room))
 }
 
 // Delete

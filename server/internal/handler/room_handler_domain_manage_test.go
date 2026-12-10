@@ -13,14 +13,16 @@ import (
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	domainsvc "GOSpeak/internal/service/domain"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
-func newRoomDomainManageEnv(t *testing.T, userUUID, roleName, createdBy string, createRole bool, rolePerms []string) (*gorm.DB, *model.Domain, *service.DomainService, uint) {
+func newRoomDomainManageEnv(t *testing.T, userUUID, roleName, createdBy string, createRole bool, rolePerms []string) (*gorm.DB, *model.Domain, *domainsvc.DomainService, uint) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -61,7 +63,7 @@ func newRoomDomainManageEnv(t *testing.T, userUUID, roleName, createdBy string, 
 	if err := db.Create(&room).Error; err != nil {
 		t.Fatalf("seed room: %v", err)
 	}
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new domain service: %v", err)
 	}
@@ -91,7 +93,7 @@ func TestRoomHandler_Update_AllowsDomainRolePermission(t *testing.T) {
 	t.Cleanup(func() { middleware.SetDomainChecker(nil) })
 
 	db, _, domainSvc, roomID := newRoomDomainManageEnv(t, "mod-1", "moderator", "someone-else", true, []string{model.PermRoomUpdate})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "mod-1")
@@ -129,7 +131,7 @@ func TestRoomHandler_Delete_DomainPermissionDoesNotFallBackToGlobal(t *testing.T
 	if err := permRepo.SeedRolePermissionsIfEmpty("user", []string{model.PermRoomDelete}); err != nil {
 		t.Fatalf("seed global role permission: %v", err)
 	}
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new permission service: %v", err)
 	}
@@ -140,7 +142,7 @@ func TestRoomHandler_Delete_DomainPermissionDoesNotFallBackToGlobal(t *testing.T
 		t.Fatal("test precondition: global user role must have room:delete")
 	}
 
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), permSvc, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), permSvc, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "guest-1")
@@ -180,7 +182,7 @@ func TestRoomHandler_Update_BotClaimsMissingPermissionDoesNotFallBackToGlobal(t 
 	if err := permRepo.SeedRolePermissionsIfEmpty("user", []string{model.PermRoomUpdate}); err != nil {
 		t.Fatalf("seed global role permission: %v", err)
 	}
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new permission service: %v", err)
 	}
@@ -191,7 +193,7 @@ func TestRoomHandler_Update_BotClaimsMissingPermissionDoesNotFallBackToGlobal(t 
 		t.Fatal("test precondition: global user role must have room:update")
 	}
 
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), permSvc, nil, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), permSvc, nil, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "bot-1")
@@ -223,7 +225,7 @@ func TestRoomHandler_Get_DomainReadPermissionRequired(t *testing.T) {
 	if err := permRepo.SeedRolePermissionsIfEmpty("user", []string{model.PermRoomRead}); err != nil {
 		t.Fatalf("seed global role permission: %v", err)
 	}
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new permission service: %v", err)
 	}
@@ -234,7 +236,7 @@ func TestRoomHandler_Get_DomainReadPermissionRequired(t *testing.T) {
 		t.Fatal("test precondition: global user role must have room:read")
 	}
 
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), permSvc, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), permSvc, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "viewer-1")
@@ -265,7 +267,7 @@ func TestRoomHandler_List_DomainReadPermissionRequired(t *testing.T) {
 	if err := permRepo.SeedRolePermissionsIfEmpty("user", []string{model.PermRoomRead}); err != nil {
 		t.Fatalf("seed global role permission: %v", err)
 	}
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		t.Fatalf("new permission service: %v", err)
 	}
@@ -276,7 +278,7 @@ func TestRoomHandler_List_DomainReadPermissionRequired(t *testing.T) {
 		t.Fatal("test precondition: global user role must have room:read")
 	}
 
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), permSvc, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), permSvc, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "viewer-1")
@@ -298,7 +300,7 @@ func TestRoomHandler_Get_AllowsDomainRoleWithoutGlobalPermission(t *testing.T) {
 	t.Cleanup(func() { middleware.SetDomainChecker(nil) })
 
 	db, _, domainSvc, roomID := newRoomDomainManageEnv(t, "reader-1", "reader", "someone-else", true, []string{model.PermRoomRead})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "reader-1")
@@ -319,7 +321,7 @@ func TestRoomHandler_List_AllowsDomainRoleWithoutGlobalPermission(t *testing.T) 
 	t.Cleanup(func() { middleware.SetDomainChecker(nil) })
 
 	db, domain, domainSvc, _ := newRoomDomainManageEnv(t, "reader-1", "reader", "someone-else", true, []string{model.PermRoomRead})
-	h := NewRoomHandler(service.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("username", "reader-1")

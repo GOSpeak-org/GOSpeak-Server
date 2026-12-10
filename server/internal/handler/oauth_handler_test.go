@@ -9,7 +9,7 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -26,7 +26,7 @@ func newTestOAuthHandler(t *testing.T) *OAuthHandler {
 		t.Fatalf("migrate oauth models: %v", err)
 	}
 	providerRepo := repository.NewOAuthProviderRepository(db)
-	svc := service.NewOAuthService(
+	svc := account.NewOAuthService(
 		providerRepo,
 		repository.NewOAuthAccountRepository(db),
 		repository.NewUserRepository(db),
