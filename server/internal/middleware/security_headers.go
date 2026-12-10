@@ -11,7 +11,6 @@ import (
 // - style-src 允许 unsafe-inline：前端有 30+ 处动态 style（虚拟列表/音量条等）；
 // - connect-src 覆盖同源 /ws /livekit 及绝对 wss 地址；
 // - img-src 额外放行 blob: 与 https:：头像裁切/自定义背景走 blob URL，Markdown 走外链图；
-// - worker-src 放行 blob:：AudioWorklet 发言检测以 blob URL 加载 worklet 模块；
 // - frame-ancestors 'none' 替代老式 X-Frame-Options。
 const cspPolicy = "default-src 'self'; " +
 	"script-src 'self'; " +
@@ -19,7 +18,7 @@ const cspPolicy = "default-src 'self'; " +
 	"img-src 'self' blob: data: https:; " +
 	"font-src 'self' data:; " +
 	"connect-src 'self' wss: ws: blob: https: http:; " +
-	"worker-src 'self' blob:; " +
+	"worker-src 'self'; " +
 	"object-src 'none'; " +
 	"base-uri 'self'; " +
 	"frame-ancestors 'none'"
@@ -31,7 +30,7 @@ const swaggerCspPolicy = "default-src 'self'; " +
 	"img-src 'self' blob: data: https:; " +
 	"font-src 'self' data:; " +
 	"connect-src 'self' wss: ws: blob: https: http:; " +
-	"worker-src 'self' blob:; " +
+	"worker-src 'self'; " +
 	"object-src 'none'; " +
 	"base-uri 'self'; " +
 	"frame-ancestors 'none'"
