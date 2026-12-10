@@ -3,7 +3,7 @@ package server
 import (
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/repository"
-		"GOSpeak/internal/service/room"
+	"GOSpeak/internal/service/room"
 
 	"gorm.io/gorm"
 )

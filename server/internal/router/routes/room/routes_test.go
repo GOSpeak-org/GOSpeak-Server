@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"GOSpeak/internal/handler"
+	hRoom "GOSpeak/internal/handler/room"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
@@ -24,7 +24,7 @@ func TestRegisterProtectedRoomRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 
-	RegisterProtected(r.Group("/room"), &handler.RoomHandler{})
+	RegisterProtected(r.Group("/room"), &hRoom.RoomHandler{})
 
 	routes := r.Routes()
 	counts := map[string]int{}
@@ -95,7 +95,7 @@ func TestRoomHandler_CRUD_AllowedThroughProtectedRoutesWithoutGlobalPermission(t
 		t.Fatalf("new domain service: %v", err)
 
 	}
-	h := handler.NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
+	h := hRoom.NewRoomHandler(roomsvc.NewRoomService(repository.NewRoomRepository(db)), nil, domainSvc, nil, nil)
 
 	r := gin.New()
 	protected := r.Group("/room")

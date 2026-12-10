@@ -5,19 +5,19 @@ import (
 
 	"GOSpeak/internal/authstate"
 	"GOSpeak/internal/bus"
-	"GOSpeak/internal/handler"
+	hInfra "GOSpeak/internal/handler/infra"
 	"GOSpeak/internal/metrics"
 	"GOSpeak/internal/plugin"
 	"GOSpeak/internal/repository"
 )
 
-// serverInfraStats 将 repository/bus 的统计能力适配为 handler.InfraStats，
+// serverInfraStats 将 repository/bus 的统计能力适配为 hInfra.InfraStats，
 // 使 HTTP handler 不直接依赖基础设施包。
 type serverInfraStats struct {
 	eventBus bus.EventBus
 }
 
-func newServerInfraStats(eventBus bus.EventBus) handler.InfraStats {
+func newServerInfraStats(eventBus bus.EventBus) hInfra.InfraStats {
 	return serverInfraStats{eventBus: eventBus}
 }
 
@@ -47,16 +47,16 @@ type pluginStatsProvider struct {
 	manager *plugin.Manager
 }
 
-func (p pluginStatsProvider) PluginStats() handler.PluginStats {
+func (p pluginStatsProvider) PluginStats() hInfra.PluginStats {
 	s := p.manager.PluginStats()
-	return handler.PluginStats{
+	return hInfra.PluginStats{
 		Registered: s.Registered, Active: s.Active, Restarts: s.Restarts,
 		APIRequests: s.APIRequests, APIErrors: s.APIErrors,
 	}
 }
 
 // toMetricsSnapshot 将健康快照转换为 Prometheus 指标，适配逻辑留在组合根。
-func toMetricsSnapshot(snap handler.HealthSnapshot) metrics.Snapshot {
+func toMetricsSnapshot(snap hInfra.HealthSnapshot) metrics.Snapshot {
 	return metrics.Snapshot{
 		CPUPercent:             snap.CPUPercent,
 		HubRoomCount:           snap.HubRoomCount,

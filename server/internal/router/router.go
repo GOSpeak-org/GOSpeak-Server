@@ -2,7 +2,11 @@ package router
 
 import (
 	"GOSpeak/internal/config"
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
+	hChat "GOSpeak/internal/handler/chat"
+	hDomain "GOSpeak/internal/handler/domain"
+	hInfra "GOSpeak/internal/handler/infra"
+	hRoom "GOSpeak/internal/handler/room"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/plugin"
 	announcementRoutes "GOSpeak/internal/router/routes/announcement"
@@ -46,35 +50,35 @@ type Handlers struct {
 	Config *config.Config
 	// ReadyCheck 探测 DB 等基础依赖，nil 时 /readyz 返回不可用。
 	ReadyCheck   func() error
-	Auth         *handler.AuthHandler
-	Invite       *handler.InviteHandler
-	InviteJoin   *handler.InviteJoinHandler
-	JoinRequest  *handler.JoinRequestHandler
-	User         *handler.UserHandler
-	Signal       *handler.SignalHandler
-	UserGroup    *handler.UserGroupHandler
-	OAuth        *handler.OAuthHandler
-	Role         *handler.RoleHandler
-	Room         *handler.RoomHandler
-	Permission   *handler.PermissionHandler
-	Mute         *handler.MuteHandler
-	Message      *handler.MessageHandler
-	SFUConfig    *handler.SFUConfigHandler
-	Storage      *handler.StorageHandler
-	Email        *handler.EmailVerificationHandler
-	EmailConfig  *handler.EmailConfigHandler
-	Monitor      *handler.MonitorHandler
-	SystemUpdate *handler.SystemUpdateHandler
-	Domain       *handler.DomainHandler
-	DomainLayout *handler.DomainLayoutHandler
-	RoomLayout   *handler.RoomLayoutHandler
-	Conversation *handler.ConversationHandler
-	Audit        *handler.AuditHandler
-	Announcement *handler.AnnouncementHandler
-	PushToken    *handler.PushTokenHandler
+	Auth         *hAccount.AuthHandler
+	Invite       *hDomain.InviteHandler
+	InviteJoin   *hDomain.InviteJoinHandler
+	JoinRequest  *hDomain.JoinRequestHandler
+	User         *hAccount.UserHandler
+	Signal       *hRoom.SignalHandler
+	UserGroup    *hAccount.UserGroupHandler
+	OAuth        *hAccount.OAuthHandler
+	Role         *hAccount.RoleHandler
+	Room         *hRoom.RoomHandler
+	Permission   *hAccount.PermissionHandler
+	Mute         *hChat.MuteHandler
+	Message      *hChat.MessageHandler
+	SFUConfig    *hRoom.SFUConfigHandler
+	Storage      *hInfra.StorageHandler
+	Email        *hAccount.EmailVerificationHandler
+	EmailConfig  *hAccount.EmailConfigHandler
+	Monitor      *hInfra.MonitorHandler
+	SystemUpdate *hInfra.SystemUpdateHandler
+	Domain       *hDomain.DomainHandler
+	DomainLayout *hDomain.DomainLayoutHandler
+	RoomLayout   *hRoom.RoomLayoutHandler
+	Conversation *hChat.ConversationHandler
+	Audit        *hAccount.AuditHandler
+	Announcement *hChat.AnnouncementHandler
+	PushToken    *hAccount.PushTokenHandler
 	PageProxy    *plugin.PageProxy
 	BrowserProxy *plugin.BrowserProxy
-	Plugin       *handler.PluginHandler
+	Plugin       *hInfra.PluginHandler
 }
 
 func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {

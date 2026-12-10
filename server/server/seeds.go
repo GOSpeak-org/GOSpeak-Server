@@ -5,7 +5,7 @@ import (
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/repository"
-		"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/account"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"

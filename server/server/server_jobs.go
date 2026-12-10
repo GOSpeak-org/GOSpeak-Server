@@ -4,7 +4,7 @@ import (
 	"GOSpeak/internal/bus"
 	"GOSpeak/internal/jobs"
 	"GOSpeak/internal/logger"
-		"GOSpeak/internal/service/chat"
+	"GOSpeak/internal/service/chat"
 	"GOSpeak/internal/signal"
 )
 

@@ -2,16 +2,21 @@
 
 HTTP 请求处理层：参数绑定与校验、调用 service、按统一格式返回。
 
-## 分组
+## 子包
 
-| 领域 | 文件 |
+按与 service 对齐的业务域垂直拆分，每个子包独立成 Go package：
+
+| 子包 | 职责 |
 |------|------|
-| 认证 | `auth_handler` `authcookie` `oauth_handler` |
-| 用户与角色 | `user_handler` `user_group_handler` `role_handler` `permission_handler` |
-| 域 | `domain_handler` `domain_access` `invite_handler` `invite_join_handler` `join_request_handler` |
-| 房间与信令 | `room_handler` `signal_handler` `mute_handler` `sfu_config_handler` |
-| 消息 | `message_handler` `conversation_handler` |
-| 其他 | `announcement_handler` `audit_handler` + `audit_helper` `storage_handler` + `storage_object_handler` + `storage_helpers` `storage_config_handler` `email_config_handler` `email_verification_handler` `monitor_handler` `system_update_handler` |
+| `account` | 认证、用户、角色、权限、邮件配置与验证、审计、push token |
+| `domain` | 域、域布局、邀请、入域审核 |
+| `chat` | 消息、会话、公告、禁言 |
+| `room` | 房间、房间布局、SFU 配置、信令 webhook |
+| `infra` | 存储（含对象上传）、插件、监控、系统更新 |
+| `shared` | 公共辅助：参数绑定、上下文提取、审计身份、Cookie 配置、域权限判定、测试断言 |
+| `integration` | 跨子包的行为测试（bind 统一、审计分页） |
+
+依赖单向：业务子包 → `shared`；业务子包之间不互相 import。router 装配时 import 多个 handler 子包，别名统一用 `hAccount` / `hDomain` / `hChat` / `hRoom` / `hInfra` 避免与 service 子包同名冲突。
 
 ## 约定
 

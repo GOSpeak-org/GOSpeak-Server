@@ -1,7 +1,7 @@
 package audit
 
 import (
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/permcode"
 
@@ -9,6 +9,6 @@ import (
 )
 
 // RegisterProtected 注册审计查询路由，需 audit:read 权限（管理员只读）。
-func RegisterProtected(r *gin.RouterGroup, h *handler.AuditHandler) {
+func RegisterProtected(r *gin.RouterGroup, h *hAccount.AuditHandler) {
 	r.POST("/list", middleware.RequirePermission(permcode.PermAuditRead), h.List)
 }

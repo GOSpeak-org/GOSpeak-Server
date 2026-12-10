@@ -1,13 +1,13 @@
 package plugin
 
 import (
-	"GOSpeak/internal/handler"
+	hInfra "GOSpeak/internal/handler/infra"
 
 	"github.com/gin-gonic/gin"
 )
 
 // RegisterProtected 注册插件管理接口；调用方负责挂载 JWT/管理员角色中间件。
-func RegisterProtected(r *gin.RouterGroup, h *handler.PluginHandler) {
+func RegisterProtected(r *gin.RouterGroup, h *hInfra.PluginHandler) {
 	r.GET("/list", h.List)
 	r.GET("/runtime/list", h.RuntimeList)
 

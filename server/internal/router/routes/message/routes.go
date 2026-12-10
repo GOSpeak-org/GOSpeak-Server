@@ -1,12 +1,12 @@
 package message
 
 import (
-	"GOSpeak/internal/handler"
+	hChat "GOSpeak/internal/handler/chat"
 
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterProtected(r *gin.RouterGroup, h *handler.MessageHandler) {
+func RegisterProtected(r *gin.RouterGroup, h *hChat.MessageHandler) {
 	r.POST("/messages/list", h.List)
 	r.POST("/messages/search", h.Search)
 	r.POST("/messages/react", h.React)

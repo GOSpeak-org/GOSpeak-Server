@@ -1,14 +1,14 @@
 package email_config
 
 import (
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/permcode"
 
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterProtected(r *gin.RouterGroup, h *handler.EmailConfigHandler) {
+func RegisterProtected(r *gin.RouterGroup, h *hAccount.EmailConfigHandler) {
 	r.POST("/config", middleware.RequirePermission(permcode.PermEmailConfigRead), h.Get)
 	r.POST("/update-config", middleware.RequirePermission(permcode.PermEmailConfigManage), h.Update)
 }

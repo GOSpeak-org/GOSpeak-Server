@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"GOSpeak/internal/handler"
+	hDomain "GOSpeak/internal/handler/domain"
 
 	"github.com/gin-gonic/gin"
 )
@@ -44,7 +44,7 @@ func TestRoutes_Registered(t *testing.T) {
 func TestRoutes_RegisterIsRateLimited(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	h := handler.NewInviteJoinHandler(nil, nil)
+	h := hDomain.NewInviteJoinHandler(nil, nil)
 	RegisterPublic(r.Group("/api/v1/invite"), h)
 	// 畸形 JSON 在 handler 绑定阶段即返回，不会触及 nil service。
 	for i := 0; i < 21; i++ {

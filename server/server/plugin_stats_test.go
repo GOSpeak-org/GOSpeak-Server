@@ -3,11 +3,11 @@ package server
 import (
 	"testing"
 
-	"GOSpeak/internal/handler"
+	hInfra "GOSpeak/internal/handler/infra"
 )
 
 func TestToMetricsSnapshotCarriesPluginFields(t *testing.T) {
-	got := toMetricsSnapshot(handler.HealthSnapshot{
+	got := toMetricsSnapshot(hInfra.HealthSnapshot{
 		PluginRegistered: 5,
 		PluginActive:     4,
 		PluginRestarts:   3,

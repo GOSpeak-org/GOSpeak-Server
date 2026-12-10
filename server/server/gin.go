@@ -14,7 +14,12 @@ import (
 	"GOSpeak/internal/authstate"
 	"GOSpeak/internal/bus"
 	"GOSpeak/internal/config"
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
+	hChat "GOSpeak/internal/handler/chat"
+	hDomain "GOSpeak/internal/handler/domain"
+	hInfra "GOSpeak/internal/handler/infra"
+	hRoom "GOSpeak/internal/handler/room"
+	hShared "GOSpeak/internal/handler/shared"
 	"GOSpeak/internal/jobs"
 	"GOSpeak/internal/livekitproxy"
 	"GOSpeak/internal/logger"
@@ -27,7 +32,7 @@ import (
 	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 	"GOSpeak/internal/router"
-		"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/account"
 	"GOSpeak/internal/service/chat"
 	"GOSpeak/internal/service/domain"
 	"GOSpeak/internal/service/events"
@@ -341,10 +346,10 @@ func StartGin(env EnvEnum) error {
 		}
 		return cfg.LiveKitKey
 	}
-	signalH := handler.NewSignalHandler(sfuSvc, jobQueue, resolveLiveKitSecret, resolveLiveKitKey)
+	signalH := hRoom.NewSignalHandler(sfuSvc, jobQueue, resolveLiveKitSecret, resolveLiveKitKey)
 
-	authCookieCfg := handler.NewAuthCookieConfig(cfg)
-	authH := handler.NewAuthHandler(authSvc, authCookieCfg, permSvc)
+	authCookieCfg := hShared.NewAuthCookieConfig(cfg)
+	authH := hAccount.NewAuthHandler(authSvc, authCookieCfg, permSvc)
 	joinRequestSvc.SetEventBus(eventBus)
 	inviteJoinSvc := domain.NewInviteJoinService(
 		repository.NewDBTxRunner(db), inviteSvc, joinRequestSvc,
@@ -353,21 +358,21 @@ func StartGin(env EnvEnum) error {
 	)
 	inviteJoinSvc.SetEventBus(eventBus)
 	inviteJoinSvc.SetMemberAddedHook(domainSvc.OnMemberAdded)
-	inviteH := handler.NewInviteHandler(inviteSvc, domainSvc, permSvc)
-	inviteJoinH := handler.NewInviteJoinHandler(inviteJoinSvc, authCookieCfg)
-	joinRequestH := handler.NewJoinRequestHandler(joinRequestSvc, domainSvc, permSvc)
+	inviteH := hDomain.NewInviteHandler(inviteSvc, domainSvc, permSvc)
+	inviteJoinH := hDomain.NewInviteJoinHandler(inviteJoinSvc, authCookieCfg)
+	joinRequestH := hDomain.NewJoinRequestHandler(joinRequestSvc, domainSvc, permSvc)
 	auditSvc := audit.NewService(db)
-	emailH := handler.NewEmailVerificationHandler(emailVerificationSvc)
-	emailConfigH := handler.NewEmailConfigHandler(emailConfigSvc)
-	userH := handler.NewUserHandler(userSvc, permSvc, auditSvc)
-	userGroupH := handler.NewUserGroupHandler(userGroupSvc, userSvc)
-	oauthH := handler.NewOAuthHandler(oauthSvc, authCookieCfg)
-	roleH := handler.NewRoleHandler(roleSvc)
-	roomH := handler.NewRoomHandler(roomSvc, permSvc, domainSvc, eventBus, auditSvc)
-	msgH := handler.NewMessageHandler(messageSvc, permSvc, roomSvc, domainSvc)
-	permH := handler.NewPermissionHandler(permSvc)
-	muteH := handler.NewMuteHandler(muteSvc, userSvc, signalHub, auditSvc)
-	pushTokenH := handler.NewPushTokenHandler(pushTokenSvc)
+	emailH := hAccount.NewEmailVerificationHandler(emailVerificationSvc)
+	emailConfigH := hAccount.NewEmailConfigHandler(emailConfigSvc)
+	userH := hAccount.NewUserHandler(userSvc, permSvc, auditSvc)
+	userGroupH := hAccount.NewUserGroupHandler(userGroupSvc, userSvc)
+	oauthH := hAccount.NewOAuthHandler(oauthSvc, authCookieCfg)
+	roleH := hAccount.NewRoleHandler(roleSvc)
+	roomH := hRoom.NewRoomHandler(roomSvc, permSvc, domainSvc, eventBus, auditSvc)
+	msgH := hChat.NewMessageHandler(messageSvc, permSvc, roomSvc, domainSvc)
+	permH := hAccount.NewPermissionHandler(permSvc)
+	muteH := hChat.NewMuteHandler(muteSvc, userSvc, signalHub, auditSvc)
+	pushTokenH := hAccount.NewPushTokenHandler(pushTokenSvc)
 	pluginRoot := "/app/plugins"
 	if appEnv == "test" {
 		if override := os.Getenv("GOSPEAK_TEST_PLUGIN_ROOT"); override != "" {
@@ -400,11 +405,11 @@ func StartGin(env EnvEnum) error {
 	apiSvc.WithStats(pluginManager)
 	gen.RegisterPluginAPIServiceServer(grpcServer, apiSvc)
 	pluginSvc := infra.NewPluginService(db, pluginManager)
-	pluginH := handler.NewPluginHandler(pluginSvc)
+	pluginH := hInfra.NewPluginHandler(pluginSvc)
 	// 管理面据此提示「插件运行层未就绪、需要安装运行时」。
-	pluginH.SetRuntimeStatusProvider(func() handler.PluginRuntimeStatus {
+	pluginH.SetRuntimeStatusProvider(func() hInfra.PluginRuntimeStatus {
 		status := pluginManager.RuntimeStatus()
-		return handler.PluginRuntimeStatus{Ready: status.Ready, Reason: status.Reason, Hint: status.Hint}
+		return hInfra.PluginRuntimeStatus{Ready: status.Ready, Reason: status.Reason, Hint: status.Hint}
 	})
 
 	// 临时禁言到期扫描：ListActiveMutes 会清理过期记录并触发 onExpired（广播 + SFU 恢复）。
@@ -415,8 +420,8 @@ func StartGin(env EnvEnum) error {
 			logger.WithComponent("MuteExpiry").Warnf("scan expired mutes: %v", err)
 		}
 	}, time.Minute)
-	sfuConfigH := handler.NewSFUConfigHandler(sfuConfigSvc, signalHub)
-	storageH := handler.NewStorageHandler(storageSvc)
+	sfuConfigH := hRoom.NewSFUConfigHandler(sfuConfigSvc, signalHub)
+	storageH := hInfra.NewStorageHandler(storageSvc)
 	middleware.Configure(middleware.Dependencies{
 		PermissionChecker:      permSvc,
 		TokenVersionChecker:    authSvc,
@@ -436,21 +441,21 @@ func StartGin(env EnvEnum) error {
 
 	startJobConsumers(jobQueue, eventBus.InstanceID(), signalHub, messageSvc, conversationSvc)
 
-	domainH := handler.NewDomainHandler(domainSvc, permSvc, auditSvc,
+	domainH := hDomain.NewDomainHandler(domainSvc, permSvc, auditSvc,
 		signalHub.KickUserFromDomain, signalHub.KickUserFromDomain,
 		func(serverUUID string) { signalHub.OnDomainDelete(serverUUID) })
-	domainLayoutH := handler.NewDomainLayoutHandler(domainLayoutSvc)
-	roomLayoutH := handler.NewRoomLayoutHandler(room.NewRoomLayoutService(roomLayoutRepo), permSvc, domainSvc, signalHub.BroadcastRoomList)
-	auditH := handler.NewAuditHandler(auditSvc)
+	domainLayoutH := hDomain.NewDomainLayoutHandler(domainLayoutSvc)
+	roomLayoutH := hRoom.NewRoomLayoutHandler(room.NewRoomLayoutService(roomLayoutRepo), permSvc, domainSvc, signalHub.BroadcastRoomList)
+	auditH := hAccount.NewAuditHandler(auditSvc)
 	announcementSvc := chat.NewAnnouncementService(announcementRepo, domainRepo)
 	announcementSvc.SetEventBus(eventBus)
 	announcementSvc.SetDomainPermissionChecker(domainSvc.HasDomainPermission)
-	announcementH := handler.NewAnnouncementHandler(announcementSvc, permSvc)
-	conversationH := handler.NewConversationHandler(conversationSvc)
+	announcementH := hChat.NewAnnouncementHandler(announcementSvc, permSvc)
+	conversationH := hChat.NewConversationHandler(conversationSvc)
 
-	monitorH := handler.NewMonitorHandler(signalHub, cfg, newServerInfraStats(eventBus))
+	monitorH := hInfra.NewMonitorHandler(signalHub, cfg, newServerInfraStats(eventBus))
 	monitorH.SetPluginStats(pluginStatsProvider{manager: pluginManager})
-	systemUpdateH := handler.NewSystemUpdateHandler(infra.NewSystemUpdateService())
+	systemUpdateH := hInfra.NewSystemUpdateHandler(infra.NewSystemUpdateService())
 
 	// Prometheus /metrics：业务指标快照 + HTTP 请求指标，可选用 METRICS_TOKEN 保护。
 	metricsSrv := metrics.New(func() metrics.Snapshot { return toMetricsSnapshot(monitorH.Collect()) })
