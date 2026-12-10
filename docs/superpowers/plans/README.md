@@ -23,6 +23,6 @@
 | [域文件夹与个人布局持久化](./2026-11-21-domain-folder-layout.md) | 部分交付 | Task 1 后端 `user_domain_layout` 模型与测试已落地；计划勾选未回填，与房间分组方案有重叠，需确认剩余范围 |
 | [域内房间分组与排序](./2026-11-21-domain-room-grouping-sort.md) | 主体已交付 | 计划状态块未回填；后端布局摘要、前端侧栏分组拖拽与排序已落地 |
 | [Release 产物分离与独立发版](./2026-11-26-per-component-release.md) | **已交付（前置子集）** | 一组件一 Release、独立发版、移动端 CI 优化均已落地；作为 Submodule 拆分的 Task 12 前置 |
-| [音频输出策略抽象与 Web Audio 优先 fallback](./2026-11-25-audio-output-strategy.md) | 待执行 | 6 个 Task；Web Audio 优先，media element fallback |
+| [音频输出策略抽象与 Web Audio 优先 fallback](./2026-11-25-audio-output-strategy.md) | **方案作废（2026-12-10 核验）** | 2026-11-27 已实施后回滚；改为应用持有唯一 `AudioContext` 注入 LiveKit `webAudioMix`，输出设备走 `Room.switchActiveDevice` |
 
 > 关于页 GitHub 项目地址入口已交付并移出索引：`Browser.OpenExternal` 桥接与前端「项目地址」入口均已落地。
