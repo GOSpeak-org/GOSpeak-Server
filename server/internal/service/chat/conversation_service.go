@@ -184,24 +184,11 @@ func (s *ConversationService) List(identity string, limit int) ([]ConversationDT
 	return out, nil
 }
 
-// toMessageDTO converts a model.Message to a MessageDTO.
-func toMessageDTO(m *model.Message) MessageDTO {
-	return MessageDTO{
-		UUID:       m.UUID,
-		RoomUUID:   m.RoomUUID,
-		AuthorID:   m.AuthorID,
-		AuthorUUID: m.AuthorUUID,
-		Content:    m.Content,
-		ReplyTo:    m.ReplyTo,
-		EditedAt:   m.EditedAt,
-		Deleted:    m.DeletedAt.Valid,
-		CreatedAt:  m.CreatedAt,
-	}
-}
-
-// 私聊字段从持久化模型回填，方便前端直接插入会话。
+// toPrivateMessageDTO 在统一转换之上补齐私聊字段，方便前端直接插入会话。
+// 消息公共字段一律走 messageDTOFromModel，避免此处再出现一份漏填字段的拷贝
+// （此前就漏了 client_nonce，导致私聊历史无法按 nonce 合并乐观项）。
 func toPrivateMessageDTO(m *model.Message) MessageDTO {
-	dto := toMessageDTO(m)
+	dto := messageDTOFromModel(m)
 	if m.ConversationID != nil {
 		dto.ConversationID = *m.ConversationID
 	}

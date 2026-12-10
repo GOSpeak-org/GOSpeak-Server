@@ -164,36 +164,51 @@ func (s *MessageService) SetEventBus(b MessageEventBus) {
 	s.bus = b
 }
 
-// enrichAuthorDTO fills a single DTO's author display fields in place, so
-// live broadcasts (message:created / message:updated) match the enriched
-// history payloads.
-// dtoFromPersisted 把一条已落库的消息组装成 wire DTO，供「幂等查重命中」分支返回。
+// messageDTOFromModel 是 model.Message → MessageDTO 的唯一转换出口。
+//
+// 统一原因：房间历史、断线增量、搜索、私聊历史此前各自内联一份字段拷贝，
+// 靠人肉同步字段集合，已经出现私聊历史漏填 ClientNonce 的偏差——前端按
+// client_nonce 合并乐观项时匹配不到服务端消息。字段规则集中在此维护：
+//   - Deleted 由软删时间派生；已删除消息的 Content 一律置空，不回传原文；
+//   - ClientNonce 一律回填（前端按 uuid + client_nonce 双键去重，R3-3）；
+//   - AuthorName / AuthorAvatar / Mentions 需要查库批量补全，由调用方 enrich，
+//     不放进纯转换，避免历史路径退化为逐条查询的 N+1。
+func messageDTOFromModel(m *model.Message) MessageDTO {
+	deleted := m.DeletedAt.Valid
+	content := m.Content
+	if deleted {
+		content = ""
+	}
+	return MessageDTO{
+		UUID:        m.UUID,
+		RoomUUID:    m.RoomUUID,
+		AuthorID:    m.AuthorID,
+		AuthorUUID:  m.AuthorUUID,
+		Content:     content,
+		ReplyTo:     m.ReplyTo,
+		EditedAt:    m.EditedAt,
+		Deleted:     deleted,
+		CreatedAt:   m.CreatedAt,
+		ClientNonce: m.ClientNonce,
+	}
+}
+
+// dtoFromPersisted 在统一转换之上补齐「单条已落库消息」的 mentions 与作者展示字段，
+// 供「幂等查重命中」分支返回。
 //
 // 刻意复用同一份组装逻辑（而不是在 Send 里手写第二份 DTO 构造），保证命中分支
 // 与正常广播分支的字段完全一致：
-//   - **必须调 enrichAuthorDTO**（等价于广播路径 :231 的调用）。否则重试返回的
+//   - **必须调 enrichAuthorDTO**（等价于广播路径的调用）。否则重试返回的
 //     DTO 里 author_name / author_avatar 为空，前端按 client_nonce 幂等替换本地
 //     乐观项后会渲染成 "?" 头像和空昵称。
 //   - **Mentions 取已落库那份**（ListMentions）而不是本次入参：重试请求的
 //     mentions 可能与首次不同（前端多传/少传），DTO 必须反映**真实落库**的
 //     提及关系，否则 UI 高亮与实际数据不一致。
-//   - ClientNonce 原值返回：前端靠它把乐观项与服务端消息对上（R3-3）。
 func (s *MessageService) dtoFromPersisted(m *model.Message) *MessageDTO {
 	if m == nil {
 		return nil
 	}
-	dto := &MessageDTO{
-		UUID:        m.UUID,
-		RoomUUID:    m.RoomUUID,
-		AuthorID:    m.AuthorID,
-		AuthorUUID:  m.AuthorUUID,
-		Content:     m.Content,
-		ReplyTo:     m.ReplyTo,
-		EditedAt:    m.EditedAt,
-		Deleted:     m.DeletedAt.Valid,
-		CreatedAt:   m.CreatedAt,
-		ClientNonce: m.ClientNonce,
-	}
+	dto := messageDTOFromModel(m)
 	// 已落库的提及关系（非本次入参）。
 	if rows, err := s.msgRepo.ListMentions([]string{m.UUID}); err == nil && len(rows) > 0 {
 		userIDs := make([]string, 0, len(rows))
@@ -202,10 +217,13 @@ func (s *MessageService) dtoFromPersisted(m *model.Message) *MessageDTO {
 		}
 		dto.Mentions = userIDs
 	}
-	s.enrichAuthorDTO(dto)
-	return dto
+	s.enrichAuthorDTO(&dto)
+	return &dto
 }
 
+// enrichAuthorDTO fills a single DTO's author display fields in place, so
+// live broadcasts (message:created / message:updated) match the enriched
+// history payloads.
 func (s *MessageService) enrichAuthorDTO(dto *MessageDTO) {
 	if dto == nil {
 		return

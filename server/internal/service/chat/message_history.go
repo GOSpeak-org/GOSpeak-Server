@@ -39,23 +39,8 @@ func (s *MessageService) ListHistory(roomUUID string, actor MessageActor, before
 	}
 
 	items = make([]MessageDTO, len(rows))
-	for i, m := range rows {
-		deleted := m.DeletedAt.Valid
-		content := m.Content
-		if deleted {
-			content = ""
-		}
-		items[i] = MessageDTO{
-			UUID:       m.UUID,
-			RoomUUID:   m.RoomUUID,
-			AuthorID:   m.AuthorID,
-			AuthorUUID: m.AuthorUUID,
-			Content:    content,
-			ReplyTo:    m.ReplyTo,
-			EditedAt:   m.EditedAt,
-			Deleted:    deleted,
-			CreatedAt:  m.CreatedAt,
-		}
+	for i := range rows {
+		items[i] = messageDTOFromModel(&rows[i])
 	}
 
 	if more && len(items) > 0 {
@@ -98,26 +83,8 @@ func (s *MessageService) ListSinceHistory(roomUUID string, actor MessageActor, s
 	}
 
 	items = make([]MessageDTO, len(rows))
-	for i, m := range rows {
-		deleted := m.DeletedAt.Valid
-		content := m.Content
-		if deleted {
-			content = ""
-		}
-		items[i] = MessageDTO{
-			UUID:       m.UUID,
-			RoomUUID:   m.RoomUUID,
-			AuthorID:   m.AuthorID,
-			AuthorUUID: m.AuthorUUID,
-			Content:    content,
-			ReplyTo:    m.ReplyTo,
-			EditedAt:   m.EditedAt,
-			Deleted:    deleted,
-			CreatedAt:  m.CreatedAt,
-			// 回填 client_nonce：客户端据此把本地乐观项与服务端消息对上（R3-3），
-			// 断线补拉后不会出现「乐观项 + 服务端项」并存的重复气泡。
-			ClientNonce: m.ClientNonce,
-		}
+	for i := range rows {
+		items[i] = messageDTOFromModel(&rows[i])
 	}
 	s.enrichMentions(items)
 	s.enrichAuthorInfo(items)
@@ -143,18 +110,8 @@ func (s *MessageService) Search(roomUUID string, actor MessageActor, query, pass
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	items := make([]MessageDTO, 0, len(rows))
-	for _, m := range rows {
-		items = append(items, MessageDTO{
-			UUID:       m.UUID,
-			RoomUUID:   m.RoomUUID,
-			AuthorID:   m.AuthorID,
-			AuthorUUID: m.AuthorUUID,
-			Content:    m.Content,
-			ReplyTo:    m.ReplyTo,
-			EditedAt:   m.EditedAt,
-			Deleted:    m.DeletedAt.Valid,
-			CreatedAt:  m.CreatedAt,
-		})
+	for i := range rows {
+		items = append(items, messageDTOFromModel(&rows[i]))
 	}
 	s.enrichMentions(items)
 	s.enrichAuthorInfo(items)
