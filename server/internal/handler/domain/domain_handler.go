@@ -67,9 +67,6 @@ func (h *DomainHandler) Create(c *gin.Context) {
 	pkg.Success(c, domain)
 }
 
-type UUIDRequest struct {
-}
-
 // Get 获取语音域详情。
 func (h *DomainHandler) Get(c *gin.Context) {
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -190,9 +187,6 @@ func (h *DomainHandler) Update(c *gin.Context) {
 	pkg.Success(c, domain)
 }
 
-type DeleteDomainRequest struct {
-}
-
 // Delete 删除语音域。仅 Owner 和持有 domain:delete 权限的用户可调用。
 func (h *DomainHandler) Delete(c *gin.Context) {
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -219,9 +213,6 @@ func (h *DomainHandler) Delete(c *gin.Context) {
 		h.onDomainDelete(domainUUID)
 	}
 	pkg.Success(c, nil)
-}
-
-type LeaveDomainRequest struct {
 }
 
 // Leave 离开语音域。
@@ -295,9 +286,6 @@ func (h *DomainHandler) Kick(c *gin.Context) {
 	pkg.Success(c, nil)
 }
 
-type DomainMembersRequest struct {
-}
-
 // Members 列出语音域成员。
 func (h *DomainHandler) Members(c *gin.Context) {
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -311,9 +299,6 @@ func (h *DomainHandler) Members(c *gin.Context) {
 		return
 	}
 	pkg.Success(c, gin.H{"members": members})
-}
-
-type DomainRoleListRequest struct {
 }
 
 type CreateDomainRoleRequest struct {

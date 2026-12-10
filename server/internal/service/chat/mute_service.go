@@ -223,12 +223,6 @@ func (s *MuteService) cacheMute(userUUID string, identity string, muted bool, mu
 	s.cacheMu.Unlock()
 }
 
-// IsMutedByUUID 通过 UUID 检查禁言状态（供 middleware 使用）
-func (s *MuteService) IsMutedByUUID(uuid string) (bool, error) {
-	muted, _, err := s.IsMuted(uuid)
-	return muted, err
-}
-
 // MuteUser 禁言用户（按 user_uuid）
 func (s *MuteService) MuteUser(muterUUID string, userUUID string, duration int64, permanent bool, reason string) (*model.Mute, error) {
 	if !permanent && duration <= 0 {
