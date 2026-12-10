@@ -13,7 +13,7 @@ server/
 │   ├── config/          # 环境变量解析、校验、归一化
 │   ├── model/           # GORM 实体
 │   ├── repository/      # 数据访问 + 迁移
-│   ├── service/         # 业务逻辑
+│   ├── service/         # 业务逻辑：按业务域垂直分包（account/domain/chat/room/infra + events/testutil），详见 internal/service/AGENTS.md
 │   ├── handler/         # HTTP handler
 │   ├── middleware/      # 鉴权 / 域校验 / 限流 / CORS
 │   ├── router/          # 路由装配（routes/ 按模块拆分）
