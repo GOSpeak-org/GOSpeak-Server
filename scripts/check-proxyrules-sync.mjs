@@ -8,13 +8,20 @@
 //
 // 用法：
 //   node scripts/check-proxyrules-sync.mjs          按 sha256 比对（不一致退出 1）
-//   node scripts/check-proxyrules-sync.mjs --fix    用远端内容覆盖本地副本
+//   node scripts/check-proxyrules-sync.mjs --fix    用源实现覆盖本地副本
+//
+// 比对源优先级：--source / PROXYRULES_SOURCE_DIR -> 单仓内的 ../client/proxyrules
+// -> GitHub 远端（GOSpeak-org/GOSpeak-Client@release）。单仓（mono 套 submodule）
+// 里客户端仓就在本地，直接比对工作区既免网络、又校验当前分支——远端 release
+// 只作为单独构建服务端仓时的兜底。
 //
 // 环境变量：
-//   PROXYRULES_REF       客户端仓 ref，默认 release
+//   PROXYRULES_SOURCE_DIR 源实现目录（客户端仓 proxyrules/），优先于远端
+//   PROXYRULES_REF       客户端仓 ref，默认 release（仅远端比对时生效）
 //   PROXYRULES_REPO      客户端仓，默认 GOSpeak-org/GOSpeak-Client
 //   PROXYRULES_LOCAL_DIR 本地副本目录，默认 <repoRoot>/server/internal/plugin/proxyrules
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -55,6 +62,17 @@ function resolveRoot() {
 	return join(here, "..");
 }
 
+/**
+ * 单仓布局下客户端仓的 proxyrules 源实现目录。
+ *
+ * server/ 与 client/ 是同级 submodule，因此源实现就在 ../client/proxyrules；
+ * 单独检出服务端仓时该路径不存在，返回 null 走远端兜底。
+ */
+export function resolveLocalSource(root = resolveRoot()) {
+	const candidate = join(root, "..", "client", "proxyrules");
+	return existsSync(join(candidate, "proxyrules.go")) ? candidate : null;
+}
+
 export async function run(options = {}) {
 	const repo = options.repo || process.env.PROXYRULES_REPO || DEFAULT_REPO;
 	const ref = options.ref || process.env.PROXYRULES_REF || DEFAULT_REF;
@@ -63,7 +81,18 @@ export async function run(options = {}) {
 		process.env.PROXYRULES_LOCAL_DIR ||
 		join(resolveRoot(), "server/internal/plugin/proxyrules");
 	const fix = Boolean(options.fix);
-	const fetchFile = options.fetchFile || ((name) => fetchRemoteFile(repo, ref, name));
+	const sourceDir =
+		options.sourceDir ||
+		process.env.PROXYRULES_SOURCE_DIR ||
+		resolveLocalSource();
+	const sourceLabel = sourceDir
+		? "本地 " + sourceDir
+		: "GitHub " + repo + "@" + ref;
+	const fetchFile =
+		options.fetchFile ||
+		(sourceDir
+			? (name) => readFile(join(sourceDir, name))
+			: (name) => fetchRemoteFile(repo, ref, name));
 	const mismatches = [];
 	for (const name of FILES) {
 		const localPath = join(localDir, name);
@@ -77,9 +106,9 @@ export async function run(options = {}) {
 			continue;
 		}
 		await writeFile(localPath, remote);
-		console.log("[fix] " + name + " 已用 " + repo + "@" + ref + " 覆盖");
+		console.log("[fix] " + name + " 已用源实现覆盖");
 	}
-	return { repo, ref, mismatches };
+	return { repo, ref, source: sourceLabel, mismatches };
 }
 
 async function main() {
@@ -93,10 +122,10 @@ async function main() {
 		process.exit(2);
 	}
 	if (result.mismatches.length === 0) {
-		console.log("[ok] proxyrules 副本与 " + result.repo + "@" + result.ref + " 一致。");
+		console.log("[ok] proxyrules 副本与 " + result.source + " 一致。");
 		return;
 	}
-	console.error("[fail] proxyrules 副本与 " + result.repo + "@" + result.ref + " 不一致：");
+	console.error("[fail] proxyrules 副本与 " + result.source + " 不一致：");
 	for (const item of result.mismatches) {
 		console.error("  - " + item.name);
 		console.error("      本地 sha256 " + item.localHash);

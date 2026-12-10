@@ -7,6 +7,8 @@
 		"prepare": "lefthook install",
 		"test:server": "pnpm --dir test test",
 		"gen:protocol": "cd server && go run ./cmd/gen-protocol -out /tmp/gen",
+		"check:proxyrules": "node scripts/check-proxyrules-sync.mjs",
+		"check:proxyrules:fix": "node scripts/check-proxyrules-sync.mjs --fix",
 		"version:check": "node scripts/check-version.mjs . \"\" server"
 	},
 	"devDependencies": {

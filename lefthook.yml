@@ -12,6 +12,11 @@ pre-commit:
 
 pre-push:
   commands:
+    "proxyrules sync":
+      # 单仓内直接比对 ../client/proxyrules 工作区（离线、即时）；单独检出服务端仓时
+      # 自动回退到 GitHub 远端。漂移说明客户端规则改了但副本没同步。
+      run: node scripts/check-proxyrules-sync.mjs
+
     "protect release branch":
       run: |
         branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")

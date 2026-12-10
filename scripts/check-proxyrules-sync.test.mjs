@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FILES, run, sha256 } from "./check-proxyrules-sync.mjs";
+import {
+	FILES,
+	resolveLocalSource,
+	run,
+	sha256,
+} from "./check-proxyrules-sync.mjs";
 
 const GOV = "package proxyrules\n\nfunc A() {}\n";
 const TEST = "package proxyrules\n\n// tests\n";
@@ -61,6 +66,31 @@ test("--fix 用远端内容覆盖并保留其他文件", async () => {
 	assert.equal(fixed, drifted);
 	assert.equal(sha256(Buffer.from(fixed)), sha256(Buffer.from(drifted)));
 	assert.equal(await readFile(join(dir, "proxyrules_test.go"), "utf8"), TEST + "// remote\n");
+});
+
+test("sourceDir 提供时比对本地源实现，不访问远端", async () => {
+	const source = await makeFixture(GOV);
+	const drifted = GOV.replace("func A() {}", "func A() { /* drift */ }");
+	const local = await makeFixture(drifted);
+
+	const result = await run({ localDir: local, sourceDir: source });
+
+	assert.equal(result.mismatches.length, 1);
+	assert.equal(result.mismatches[0].name, "proxyrules.go");
+	assert.match(result.source, /^本地 /);
+});
+
+test("resolveLocalSource 单仓布局下返回 ../client/proxyrules，缺失时返回 null", async () => {
+	// root 用唯一父目录下的 server/，保证兄弟目录 client/ 不会被上一条用例污染
+	const base = await mkdtemp(join(tmpdir(), "proxyrules-root-"));
+	const root = join(base, "server");
+	await mkdir(root, { recursive: true });
+	assert.equal(resolveLocalSource(root), null);
+
+	const source = join(base, "client", "proxyrules");
+	await mkdir(source, { recursive: true });
+	await writeFile(join(source, "proxyrules.go"), GOV, "utf8");
+	assert.equal(resolveLocalSource(root), source);
 });
 
 test("两份文件同时漂移会全部报出", async () => {

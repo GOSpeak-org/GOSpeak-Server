@@ -10,7 +10,7 @@ GOSpeak 能力插件运行层：子进程管理、gRPC 注册/API/Hook、运行�
 
 ## 单一事实源
 
-- **`proxyrules` 是副本**：源实现在 GOSpeak-Client 仓的 `proxyrules/`（桌面与移动端 gomobile 共用），服务端 `internal/plugin/proxyrules/` 与之逐字节一致，由 `scripts/check-proxyrules-sync.mjs` 在 CI 强制（漂移即红）。改规则只能改客户端仓，再 `--fix` 同步。
+- **`proxyrules` 是副本**：源实现在 GOSpeak-Client 仓的 `proxyrules/`（桌面与移动端 gomobile 共用），服务端 `internal/plugin/proxyrules/` 与之逐字节一致，由 `scripts/check-proxyrules-sync.mjs` 在 CI 与 lefthook `pre-push` 双重强制（漂移即红）。单仓内该脚本直接比对 `client/proxyrules` 工作区，因此改了客户端规则但没同步副本时，push 就会被拦下。改规则只能改客户端仓，再 `pnpm check:proxyrules:fix` 同步。
 - **协议只认** `server/plugin/proto/plugin.proto`，Go 生成物在 `internal/plugin/gen/`（勿手改），JS SDK 副本由 Client 仓的 `packages/plugin-sdk/scripts/copy-proto.mjs` 同步（勿手改副本）。
 - 错误码只认 `internal/pkg/errors.go`；gRPC 调用以标准 `codes` 返回，不在这里另造业务码。
 - 管理 API 精确路由以 `internal/router/routes/plugin/routes.go` 为准，不在注释里复述清单。
