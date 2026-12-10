@@ -54,8 +54,7 @@ func (h *RoomLayoutHandler) canManage(c *gin.Context, domainUUID string) bool {
 // @Router /domain/room-layout/get [post]
 func (h *RoomLayoutHandler) Get(c *gin.Context) {
 	var req roomLayoutGetReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	view, appErr := h.svc.GetLayout(req.DomainUUID, h.canManage(c, req.DomainUUID))
@@ -76,8 +75,7 @@ func (h *RoomLayoutHandler) Get(c *gin.Context) {
 // @Router /domain/room-layout/save [post]
 func (h *RoomLayoutHandler) Save(c *gin.Context) {
 	var req roomLayoutSaveReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {

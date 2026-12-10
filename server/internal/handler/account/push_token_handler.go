@@ -32,8 +32,7 @@ func (h *PushTokenHandler) Register(c *gin.Context) {
 		Token    string `json:"token" binding:"required"`
 		Platform string `json:"platform"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if err := h.svc.Register(middleware.CurrentUserUUID(c), req.Token, req.Platform); err != nil {

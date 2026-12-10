@@ -399,8 +399,7 @@ func (h *OAuthHandler) ListProviders(c *gin.Context) {
 
 func (h *OAuthHandler) CreateProvider(c *gin.Context) {
 	var req account.CreateOAuthProviderRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if req.Name == "" {
@@ -417,8 +416,7 @@ func (h *OAuthHandler) CreateProvider(c *gin.Context) {
 
 func (h *OAuthHandler) UpdateProvider(c *gin.Context) {
 	var req account.UpdateOAuthProviderRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	provider, err := h.oauthService.UpdateProviderFromDTO(&req)

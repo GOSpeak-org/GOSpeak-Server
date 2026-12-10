@@ -94,8 +94,7 @@ func (h *AnnouncementHandler) MarkRead(c *gin.Context) {
 	var req struct {
 		UUID string `json:"uuid" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if err := h.svc.MarkRead(shared.CurrentUserUUID(c), req.UUID); err != nil {
@@ -184,8 +183,7 @@ func (b announcementInputBody) toInput() chat.AnnouncementInput {
 // @Router       /announcement/admin/create [post]
 func (h *AnnouncementHandler) AdminCreate(c *gin.Context) {
 	var req announcementInputBody
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if req.ScopeType == "" {
@@ -219,8 +217,7 @@ func (h *AnnouncementHandler) AdminUpdate(c *gin.Context) {
 		announcementInputBody
 		UUID string `json:"uuid" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	actor, ok := h.actor(c)
@@ -250,8 +247,7 @@ func (h *AnnouncementHandler) AdminDelete(c *gin.Context) {
 	var req struct {
 		UUID string `json:"uuid" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	actor, ok := h.actor(c)

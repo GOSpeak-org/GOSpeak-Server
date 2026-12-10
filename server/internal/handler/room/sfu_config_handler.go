@@ -49,8 +49,7 @@ func (h *SFUConfigHandler) GetProvider(c *gin.Context) {
 // 请求中密钥字段为空时保留旧值，响应中密钥已脱敏。
 func (h *SFUConfigHandler) Update(c *gin.Context) {
 	var req room.UpdateSFUConfigRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	cfg, err := h.svc.UpdateFromDTO(&req)

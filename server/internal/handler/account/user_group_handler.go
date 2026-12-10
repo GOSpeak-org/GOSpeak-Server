@@ -54,8 +54,7 @@ func (h *UserGroupHandler) Create(c *gin.Context) {
 	var req struct {
 		GroupName string `json:"group_name" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	userUUID, ok := h.currentUserUUID(c)
@@ -85,8 +84,7 @@ func (h *UserGroupHandler) Update(c *gin.Context) {
 		ID        uint   `json:"id" binding:"required"`
 		GroupName string `json:"group_name" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	userUUID, ok := h.currentUserUUID(c)
@@ -114,8 +112,7 @@ func (h *UserGroupHandler) Delete(c *gin.Context) {
 	var req struct {
 		ID uint `json:"id" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	userUUID, ok := h.currentUserUUID(c)

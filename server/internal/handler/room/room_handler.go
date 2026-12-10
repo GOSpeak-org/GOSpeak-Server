@@ -93,8 +93,7 @@ type CreateRoomRequest struct {
 // @Router       /room/create [post]
 func (h *RoomHandler) Create(c *gin.Context) {
 	var req CreateRoomRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -161,8 +160,7 @@ func (h *RoomHandler) Get(c *gin.Context) {
 	var req struct {
 		ID uint `json:"id" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -267,8 +265,7 @@ type UpdateRoomRequest struct {
 // @Router       /room/update [post]
 func (h *RoomHandler) Update(c *gin.Context) {
 	var req UpdateRoomRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -326,8 +323,7 @@ func (h *RoomHandler) Delete(c *gin.Context) {
 	var req struct {
 		ID uint `json:"id" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 

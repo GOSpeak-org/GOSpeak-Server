@@ -21,8 +21,7 @@ func (h *ConversationHandler) List(c *gin.Context) {
 	var req struct {
 		Limit int `json:"limit"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -46,8 +45,7 @@ func (h *ConversationHandler) Messages(c *gin.Context) {
 		Before         string `json:"before"`
 		Limit          int    `json:"limit"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -69,8 +67,7 @@ func (h *ConversationHandler) MarkRead(c *gin.Context) {
 	var req struct {
 		ConversationID string `json:"conversation_id" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -93,8 +90,7 @@ func (h *ConversationHandler) Send(c *gin.Context) {
 		Content        string `json:"content" binding:"required"`
 		ClientNonce    string `json:"client_nonce"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 

@@ -47,8 +47,7 @@ type listJoinRequestsRequest struct {
 // @Router       /domain/join-requests/list [post]
 func (h *JoinRequestHandler) List(c *gin.Context) {
 	var req listJoinRequestsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canReview(c, req.DomainUUID) {
@@ -85,8 +84,7 @@ type reviewJoinRequest struct {
 // @Router       /domain/join-requests/review [post]
 func (h *JoinRequestHandler) Review(c *gin.Context) {
 	var req reviewJoinRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canReview(c, req.DomainUUID) {
@@ -117,8 +115,7 @@ type joinApprovalConfigRequest struct {
 // @Router       /domain/join-approval/config [post]
 func (h *JoinRequestHandler) Config(c *gin.Context) {
 	var req joinApprovalConfigRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {

@@ -35,8 +35,7 @@ type createInviteRequest struct {
 
 func (h *InviteHandler) Create(c *gin.Context) {
 	var req createInviteRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {
@@ -62,8 +61,7 @@ type domainUUIDRequest struct {
 
 func (h *InviteHandler) List(c *gin.Context) {
 	var req domainUUIDRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {
@@ -85,8 +83,7 @@ type disableInviteRequest struct {
 
 func (h *InviteHandler) Disable(c *gin.Context) {
 	var req disableInviteRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {
@@ -111,8 +108,7 @@ type redemptionsRequest struct {
 
 func (h *InviteHandler) Redemptions(c *gin.Context) {
 	var req redemptionsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if !h.canManage(c, req.DomainUUID) {

@@ -60,8 +60,7 @@ type confirmUploadRequest struct {
 // @Router       /storage/presign [post]
 func (h *StorageHandler) PresignUpload(c *gin.Context) {
 	var req presignUploadRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -137,8 +136,7 @@ func (h *StorageHandler) PresignUpload(c *gin.Context) {
 // @Router       /storage/confirm [post]
 func (h *StorageHandler) ConfirmUpload(c *gin.Context) {
 	var req confirmUploadRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 

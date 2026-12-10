@@ -21,8 +21,7 @@ func (h *StorageHandler) DeleteObject(c *gin.Context) {
 	var req struct {
 		Key string `json:"key" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 

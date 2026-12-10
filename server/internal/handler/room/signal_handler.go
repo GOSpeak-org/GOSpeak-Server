@@ -144,8 +144,7 @@ type JoinRoomRequest struct {
 // @Router       /signal/token [post]
 func (h *SignalHandler) GetJoinToken(c *gin.Context) {
 	var req JoinRoomRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 

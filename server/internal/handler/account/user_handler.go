@@ -90,8 +90,7 @@ func (h *UserHandler) GetByUUID(c *gin.Context) {
 	var req struct {
 		UserUUID string `json:"user_uuid" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -160,8 +159,7 @@ func (h *UserHandler) Delete(c *gin.Context) {
 	var req struct {
 		UserUUID string `json:"user_uuid" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -199,8 +197,7 @@ func (h *UserHandler) GetByName(c *gin.Context) {
 	var req struct {
 		Identity string `json:"identity" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -234,8 +231,7 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 		DisplayName string `json:"display_name"`
 		Avatar      string `json:"avatar"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -263,8 +259,7 @@ func (h *UserHandler) UpdateRole(c *gin.Context) {
 		UserUUID string `json:"user_uuid" binding:"required"`
 		Role     string `json:"role" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 

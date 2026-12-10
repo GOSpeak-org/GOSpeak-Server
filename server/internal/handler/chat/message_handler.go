@@ -70,8 +70,7 @@ func (h *MessageHandler) List(c *gin.Context) {
 		Limit    int    `json:"limit"`
 		Password string `json:"password"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	actor, ok := messageActorFromContext(c)
@@ -112,8 +111,7 @@ func (h *MessageHandler) Search(c *gin.Context) {
 		Query    string `json:"query" binding:"required"`
 		Password string `json:"password"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	actor, ok := messageActorFromContext(c)
@@ -153,8 +151,7 @@ func (h *MessageHandler) React(c *gin.Context) {
 		MessageUUID string `json:"message_uuid" binding:"required"`
 		Emoji       string `json:"emoji" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	actor, ok := messageActorFromContext(c)

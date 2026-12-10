@@ -31,8 +31,7 @@ func NewInviteJoinHandler(joinSvc *domain.InviteJoinService, cookie *shared.Auth
 // @Router       /invite/register [post]
 func (h *InviteJoinHandler) Register(c *gin.Context) {
 	var req domain.InviteRegisterRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	resp, err := h.joinSvc.RegisterAndJoin(&req)
@@ -60,8 +59,7 @@ type inviteJoinRequest struct {
 // @Router       /invite/join [post]
 func (h *InviteJoinHandler) Join(c *gin.Context) {
 	var req inviteJoinRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	resp, err := h.joinSvc.Join(shared.CurrentUserUUID(c), &domain.InviteJoinRequest{
@@ -89,8 +87,7 @@ type domainUUIDOnlyRequest struct {
 // @Router       /invite/my-request [post]
 func (h *InviteJoinHandler) MyRequest(c *gin.Context) {
 	var req domainUUIDOnlyRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	view, err := h.joinSvc.MyRequest(shared.CurrentUserUUID(c), req.DomainUUID)
@@ -112,8 +109,7 @@ func (h *InviteJoinHandler) MyRequest(c *gin.Context) {
 // @Router       /invite/cancel-request [post]
 func (h *InviteJoinHandler) CancelRequest(c *gin.Context) {
 	var req domainUUIDOnlyRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if err := h.joinSvc.CancelRequest(shared.CurrentUserUUID(c), req.DomainUUID); err != nil {

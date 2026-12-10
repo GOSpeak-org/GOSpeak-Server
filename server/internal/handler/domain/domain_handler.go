@@ -50,8 +50,7 @@ type CreateDomainRequest struct {
 // Create 创建语音域。
 func (h *DomainHandler) Create(c *gin.Context) {
 	var req CreateDomainRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	userUUID := middleware.CurrentUserUUID(c)
@@ -143,8 +142,7 @@ type UpdateDomainRequest struct {
 // Update 更新语音域信息。
 func (h *DomainHandler) Update(c *gin.Context) {
 	var req UpdateDomainRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -244,8 +242,7 @@ type KickDomainMemberRequest struct {
 // Kick 踢出成员。仅 Owner/Admin 或持有 domain:kick 权限的用户可调用。
 func (h *DomainHandler) Kick(c *gin.Context) {
 	var req KickDomainMemberRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -367,8 +364,7 @@ func (h *DomainHandler) ListRoles(c *gin.Context) {
 
 func (h *DomainHandler) CreateRole(c *gin.Context) {
 	var req CreateDomainRoleRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -390,8 +386,7 @@ func (h *DomainHandler) CreateRole(c *gin.Context) {
 
 func (h *DomainHandler) UpdateRole(c *gin.Context) {
 	var req UpdateDomainRoleRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -413,8 +408,7 @@ func (h *DomainHandler) UpdateRole(c *gin.Context) {
 
 func (h *DomainHandler) DeleteRole(c *gin.Context) {
 	var req DeleteDomainRoleRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	domainUUID := shared.DomainUUIDFromContext(c)
@@ -436,8 +430,7 @@ func (h *DomainHandler) DeleteRole(c *gin.Context) {
 
 func (h *DomainHandler) UpdateMemberRole(c *gin.Context) {
 	var req UpdateMemberRoleRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	domainUUID := shared.DomainUUIDFromContext(c)

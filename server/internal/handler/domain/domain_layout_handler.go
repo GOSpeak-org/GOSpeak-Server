@@ -38,8 +38,7 @@ func (h *DomainLayoutHandler) Save(c *gin.Context) {
 		return
 	}
 	var layout domain.Layout
-	if err := c.ShouldBindJSON(&layout); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &layout) {
 		return
 	}
 	saved, err := h.svc.SaveLayout(userUUID, &layout)

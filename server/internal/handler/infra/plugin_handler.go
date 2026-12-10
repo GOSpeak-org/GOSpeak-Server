@@ -211,7 +211,7 @@ func (h *PluginHandler) Config(c *gin.Context) {
 		ConfigJSON json.RawMessage `json:"config_json"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, "invalid request body")
+		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
 		return
 	}
 	id, ok := h.pluginID(c, req.PluginID)

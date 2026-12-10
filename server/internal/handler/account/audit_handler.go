@@ -60,8 +60,7 @@ func (h *AuditHandler) List(c *gin.Context) {
 		Page       int    `json:"page"`
 		PageSize   int    `json:"page_size"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 	if req.Action != "" && !audit.IsValidAction(req.Action) {

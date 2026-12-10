@@ -15,6 +15,16 @@ import (
 // 属于实现细节泄露，对外只给固定文案。
 const InvalidBodyMsg = "invalid request body"
 
+// BindJSON 绑定「必需」的 JSON body：畸形 / 类型不匹配统一返回 INVALID_PARAMS。
+// 返回 false 时已写入错误响应，调用方直接 return 即可。
+func BindJSON(c *gin.Context, obj interface{}) bool {
+	if err := c.ShouldBindJSON(obj); err != nil {
+		pkg.Fail(c, pkg.INVALID_PARAMS, InvalidBodyMsg)
+		return false
+	}
+	return true
+}
+
 // BindOptionalJSON 绑定「可省略」的 JSON body：空 body 允许（沿用调用方默认值），
 // 畸形 JSON / 类型不匹配必须返回 INVALID_PARAMS 并中止。
 // 旧实现直接 _ = c.ShouldBindJSON(&req) 丢弃错误，客户端发坏 JSON 会被静默

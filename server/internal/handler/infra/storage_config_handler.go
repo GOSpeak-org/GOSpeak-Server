@@ -38,8 +38,7 @@ func (h *StorageHandler) GetConfig(c *gin.Context) {
 // @Router       /storage/test-config [post]
 func (h *StorageHandler) TestConfig(c *gin.Context) {
 	var req infra.UpdateStorageConfigRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
@@ -63,8 +62,7 @@ func (h *StorageHandler) TestConfig(c *gin.Context) {
 // @Router       /storage/update-config [post]
 func (h *StorageHandler) UpdateConfig(c *gin.Context) {
 	var req infra.UpdateStorageConfigRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		pkg.Fail(c, pkg.INVALID_PARAMS, shared.InvalidBodyMsg)
+	if !shared.BindJSON(c, &req) {
 		return
 	}
 
