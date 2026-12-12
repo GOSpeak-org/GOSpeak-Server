@@ -5,15 +5,19 @@ import (
 
 	"GOSpeak/internal/buildinfo"
 	"GOSpeak/internal/middleware"
-	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/service/infra"
 )
 
-// SystemUpdateHandler 服务端更新检查（仅 admin）。
+// SystemUpdateHandler 服务端更新检查。
 //
-// 与桌面端更新体系独立：桌面端走 MyGo 签名更新（app/desktop/updater.go），
-// 这里只提供主体服务端（v* 发布）的版本比对与发布说明查看，不涉及安装。
+// 与桌面端更新体系独立：桌面端走 MyGo 签名的 desktop-v* 发布链，这里只提供
+// 主体服务端（gospeak-server-v* 发布）的版本比对与发布说明查看，不涉及安装。
+//
+// 可见性：两个端点都对已登录用户开放——「当前连接的是哪个版本、有没有新版本」
+// 是用户可见信息。检查端点依赖服务层缓存与上游限流负缓存，路由层另有按 IP
+// 的限流；这里不再做 admin 校验，但保留登录态校验作为防御性兜底（路由已挂在
+// protected 组，重复校验成本可忽略，可防止误注册到公开路由）。
 type SystemUpdateHandler struct {
 	svc *infra.SystemUpdateService
 }
@@ -22,16 +26,10 @@ func NewSystemUpdateHandler(svc *infra.SystemUpdateService) *SystemUpdateHandler
 	return &SystemUpdateHandler{svc: svc}
 }
 
-// requireAdmin 防御性二次校验，与 HealthStream 保持一致：路由已挂
-// middleware.RequireRole("admin")，此处兜底防止误注册到公开路由泄露版本信息。
-func (h *SystemUpdateHandler) requireAdmin(c *gin.Context) bool {
-	claims := middleware.CurrentUser(c)
-	if claims == nil {
+// requireLogin 防御性二次校验：路由已挂 JWTAuth，此处兜底防止误注册到公开路由。
+func (h *SystemUpdateHandler) requireLogin(c *gin.Context) bool {
+	if middleware.CurrentUser(c) == nil {
 		pkg.Fail(c, pkg.TOKEN_NOT_EXIST)
-		return false
-	}
-	if claims.Role != model.RoleAdmin {
-		pkg.Fail(c, pkg.FORBIDDEN)
 		return false
 	}
 	return true
@@ -46,7 +44,7 @@ func (h *SystemUpdateHandler) requireAdmin(c *gin.Context) bool {
 // @Success      200  {object}  pkg.Response
 // @Router       /system/update/current [get]
 func (h *SystemUpdateHandler) CurrentVersion(c *gin.Context) {
-	if !h.requireAdmin(c) {
+	if !h.requireLogin(c) {
 		return
 	}
 	pkg.Success(c, gin.H{
@@ -57,14 +55,14 @@ func (h *SystemUpdateHandler) CurrentVersion(c *gin.Context) {
 
 // CheckUpdate 检查主体服务端是否有新版本（读 GitHub Releases，带缓存）。
 // @Summary      检查服务端新版本
-// @Description  拉取 GitHub 主体服务端 v* 发布并与当前版本比较，结果缓存 5 分钟；仅 admin 可访问
+// @Description  拉取 GitHub 主体服务端 gospeak-server-v* 发布并与当前版本比较，结果缓存 5 分钟
 // @Tags         系统
 // @Produce      json
 // @Security     BearerAuth
 // @Success      200  {object}  pkg.Response
 // @Router       /system/update/check [get]
 func (h *SystemUpdateHandler) CheckUpdate(c *gin.Context) {
-	if !h.requireAdmin(c) {
+	if !h.requireLogin(c) {
 		return
 	}
 	info, err := h.svc.Check(c.Request.Context())

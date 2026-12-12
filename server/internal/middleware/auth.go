@@ -33,6 +33,7 @@ type Dependencies struct {
 	TokenVersionChecker     tokenVersionChecker
 	DefaultPasswordChecker  defaultPasswordChecker
 	DomainChecker           func(domainUUID, userUUID string) bool
+	DomainExists            func(domainUUID string) bool
 	BlacklistChecker        BlacklistChecker
 	AuthCookieName          string
 }
@@ -63,6 +64,9 @@ func Configure(deps Dependencies) {
 	}
 	if deps.DomainChecker != nil {
 		defaultAuth.deps.DomainChecker = deps.DomainChecker
+	}
+	if deps.DomainExists != nil {
+		defaultAuth.deps.DomainExists = deps.DomainExists
 	}
 	if deps.BlacklistChecker != nil {
 		defaultAuth.deps.BlacklistChecker = deps.BlacklistChecker

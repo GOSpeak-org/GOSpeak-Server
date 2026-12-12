@@ -427,6 +427,10 @@ func StartGin(env EnvEnum) error {
 		TokenVersionChecker:    authSvc,
 		DefaultPasswordChecker: authSvc.NeedsPasswordChange,
 		DomainChecker:          domainSvc.IsMember,
+		DomainExists: func(domainUUID string) bool {
+			_, err := domainSvc.GetByUUID(domainUUID)
+			return err == nil
+		},
 		BlacklistChecker:       authstate.IsBlacklistedErr,
 		AuthCookieName:         cfg.AccessCookieName,
 	})

@@ -44,7 +44,7 @@ type githubRelease struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
-// ServerUpdateInfo 服务端更新检查结果（仅 admin 可见的 /system/update 端点）。
+// ServerUpdateInfo 服务端更新检查结果（/system/update 端点，已登录用户可见）。
 type ServerUpdateInfo struct {
 	// Current 运行中服务端的版本（构建注入，dev 为源码构建）。
 	Current string `json:"current"`

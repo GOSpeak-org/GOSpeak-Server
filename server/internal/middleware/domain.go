@@ -110,6 +110,12 @@ func requireDomainMember(required, allowPlatformAdmin bool) gin.HandlerFunc {
 		}
 
 		if allowPlatformAdmin && IsPlatformAdmin(c) {
+			// 平台管理员可越过成员校验，但域不存在时仍应报 NOT_FOUND。
+			if exists := currentAuth().deps.DomainExists; exists != nil && !exists(domainUUID) {
+				pkg.Fail(c, pkg.NOT_FOUND, "domain not found")
+				c.Abort()
+				return
+			}
 			c.Next()
 			return
 		}
@@ -121,6 +127,13 @@ func requireDomainMember(required, allowPlatformAdmin bool) gin.HandlerFunc {
 			return
 		}
 		if !checker(domainUUID, userUUID) {
+			// 域根本不存在时报 NOT_FOUND，区分于「域存在但不是成员」，
+			// 让前端能给出准确提示（不存在 / 无权限）而不是笼统的 forbidden。
+			if exists := currentAuth().deps.DomainExists; exists != nil && !exists(domainUUID) {
+				pkg.Fail(c, pkg.NOT_FOUND, "domain not found")
+				c.Abort()
+				return
+			}
 			pkg.Fail(c, pkg.FORBIDDEN, "not a member of this domain")
 			c.Abort()
 			return

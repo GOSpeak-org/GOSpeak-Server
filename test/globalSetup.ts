@@ -92,12 +92,14 @@ function preparePluginFixture(): PluginFixture {
 	for (const name of readdirSync(fixtureDir)) {
 		cpSync(join(fixtureDir, name), join(source, name), { recursive: true });
 	}
+	// 目录结构已从「app/ 平铺」改为「server 子仓 + client 子仓」：
+	// 这两条路径若继续指向 app/*，整套集成测试会在 globalSetup 阶段直接失败。
 	copyFileSync(
-		join(repoRoot, "app/server/plugin/proto/plugin.proto"),
+		join(repoRoot, "server/plugin/proto/plugin.proto"),
 		join(source, "plugin.proto"),
 	);
 	cpSync(
-		join(repoRoot, "packages/plugin-sdk/node_modules"),
+		join(repoRoot, "..", "client/packages/plugin-sdk/node_modules"),
 		join(source, "vendor", "node_modules"),
 		{
 			recursive: true,
@@ -337,7 +339,9 @@ export default async function setup(): Promise<() => Promise<void>> {
 			// LiveKit，签名与进房 token 在本地生成；仅避免误连到本机 7880 上的真实服务。
 			LIVEKIT_HOST: "ws://livekit.invalid:7880",
 			LIVEKIT_KEY: "integration-test-key",
-			LIVEKIT_SECRET: "integration-test-secret",
+			// LiveKit 自身要求 secret ≥ 32 位，config.Validate 会在启动期拦截更短的值；
+			// 这里是明显非生产、不可达（livekit.invalid）的测试凭据，只为满足长度校验。
+			LIVEKIT_SECRET: "integration-test-secret-0123456789ab",
 			GIN_MODE: "release",
 			LOG_LEVEL: "warn",
 			STORAGE_TYPE: "local",

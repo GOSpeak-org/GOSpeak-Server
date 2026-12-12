@@ -130,12 +130,11 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 	protected := api.Group("")
 	protected.Use(middleware.JWTAuth())
 	protected.Use(middleware.BanCheck())
-	// 默认口令管理员只能先改密/登出：auth 子组豁免，其余 protected 路由强制。
+	// 默认口令强制改密门禁已取消：protected 与 auth 子组统一走基线中间件。
 	protectedNoPwdGate := api.Group("")
 	protectedNoPwdGate.Use(middleware.JWTAuth())
 	protectedNoPwdGate.Use(middleware.BanCheck())
 	authRoutes.RegisterProtected(protectedNoPwdGate.Group("/auth"), h.Auth)
-	protected.Use(middleware.RequirePasswordChanged())
 	userRoutes.Register(protected.Group("/user"), h.User)
 	userGroupRoutes.RegisterProtected(protected.Group("/user-group"), h.UserGroup)
 	signalRoutes.RegisterProtected(protected.Group("/signal"), h.Signal)

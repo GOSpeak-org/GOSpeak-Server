@@ -2253,7 +2253,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "拉取 GitHub 主体服务端 v* 发布并与当前版本比较，结果缓存 5 分钟；仅 admin 可访问",
+                "description": "拉取 GitHub 主体服务端 gospeak-server-v* 发布并与当前版本比较，结果缓存 5 分钟；已登录用户可访问",
                 "produces": [
                     "application/json"
                 ],
