@@ -127,11 +127,14 @@ func (q *JobQueue) PublishLiveKit(ctx context.Context, raw []byte) error {
 
 // PublishSFUCleanup enqueues participant cleanup work.
 func (q *JobQueue) PublishSFUCleanup(ctx context.Context, room, identity string, deleteRoom bool) error {
-	payload, _ := json.Marshal(map[string]interface{}{
+	payload, err := json.Marshal(map[string]interface{}{
 		"room":        room,
 		"identity":    identity,
 		"delete_room": deleteRoom,
 	})
+	if err != nil {
+		return fmt.Errorf("marshal sfu cleanup job: %w", err)
+	}
 	return q.Publish(ctx, JobEnvelope{
 		ID:      fmt.Sprintf("cleanup-%s-%s-%d", room, identity, time.Now().UnixNano()),
 		Type:    "sfu_cleanup",

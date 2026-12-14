@@ -24,18 +24,20 @@ type tokenVersionChecker interface {
 // defaultPasswordChecker 判断用户是否仍在使用默认口令（管理员首次改密门禁）。
 type defaultPasswordChecker func(userUUID string) (bool, error)
 
-// BlacklistChecker 校验 token 是否已吊销，nil 时按未黑名单放行（fail-open 语义）。
+// BlacklistChecker 校验 token 是否已吊销。生产路径由 server/gin.go 注入
+// authstate.IsBlacklistedErr：查询出错时 VerifyToken 返回 INTERNAL_ERROR（fail-closed），
+// 不会把存储故障当成「未吊销」放行；nil 仅用于测试缝跳过检查。
 type BlacklistChecker func(key string) (bool, error)
 
 // Dependencies 聚合 HTTP/WS 鉴权所需的业务实现，由组合根一次注入。
 type Dependencies struct {
-	PermissionChecker       permissionChecker
-	TokenVersionChecker     tokenVersionChecker
-	DefaultPasswordChecker  defaultPasswordChecker
-	DomainChecker           func(domainUUID, userUUID string) bool
-	DomainExists            func(domainUUID string) bool
-	BlacklistChecker        BlacklistChecker
-	AuthCookieName          string
+	PermissionChecker      permissionChecker
+	TokenVersionChecker    tokenVersionChecker
+	DefaultPasswordChecker defaultPasswordChecker
+	DomainChecker          func(domainUUID, userUUID string) bool
+	DomainExists           func(domainUUID string) bool
+	BlacklistChecker       BlacklistChecker
+	AuthCookieName         string
 }
 
 // Auth 持有不可变依赖快照，生产路径由 Configure 一次注入。

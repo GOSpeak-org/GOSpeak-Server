@@ -27,7 +27,10 @@ type Backend interface {
 	UpdateSigningKey(key string, createdAtUnix int64) error
 	GetCreatedAt() (int64, bool, error)
 	AddHistoryKey(key string) error
-	HistoryKeys() []string
+	// HistoryKeys returns the retained signing keys. The error must be
+	// propagated: callers verify tokens against active + history, so treating a
+	// read failure as an empty history would fail open.
+	HistoryKeys() ([]string, error)
 	MarkRefreshFamilyUsed(family string, ttl time.Duration) (bool, error)
 	IsRefreshFamilyUsed(family string) (bool, error)
 	RevokeRefreshFamily(family string) error

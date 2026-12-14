@@ -20,8 +20,6 @@ const queueSize = 1024
 const (
 	AuditMaxLimit     = 200
 	AuditDefaultLimit = 50
-	auditMaxLimit     = AuditMaxLimit
-	auditDefaultLimit = AuditDefaultLimit
 )
 
 // 审计动作常量
@@ -73,13 +71,11 @@ func IsValidTargetType(t string) bool {
 	return ok
 }
 
-// AuditIP 返回审计可信的客户端 IP，优先使用 RemoteIP（受 TrustedProxies 约束），避免 X-Forwarded-For 伪造。
+// AuditIP 返回审计可信的客户端 IP。c.ClientIP() 只在 RemoteAddr 命中
+// TrustedProxies 时才解析 X-Forwarded-For / X-Real-IP，避免客户端伪造来源 IP。
 func AuditIP(c *gin.Context) string {
 	if c == nil {
 		return ""
-	}
-	if ip := c.RemoteIP(); ip != "" {
-		return ip
 	}
 	return c.ClientIP()
 }
@@ -224,8 +220,8 @@ func (s *Service) List(q Query) ([]model.AuditLog, int64, error) {
 		return nil, 0, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	limit := q.Limit
-	if limit <= 0 || limit > auditMaxLimit {
-		limit = auditDefaultLimit
+	if limit <= 0 || limit > AuditMaxLimit {
+		limit = AuditDefaultLimit
 	}
 	offset := q.Offset
 	if offset < 0 {

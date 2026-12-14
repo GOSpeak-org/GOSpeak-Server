@@ -173,7 +173,15 @@ func GetAllSigningKeys() [][]byte {
 			keys = append(keys, []byte(active))
 		}
 	}
-	for _, k := range b.HistoryKeys() {
+	history, err := b.HistoryKeys()
+	if err != nil {
+		// fail-closed：读不到历史键就无法确认旧 token 能否验签，此时宁可拒绝全部
+		// token（ParseToken 在 keys 为空时返回签名错误），也不能只拿 active key
+		// 放行——那会让轮换前的旧 token 被误判为签名无效，且掩盖存储故障。
+		logger.WithComponent("AuthKV").WithError(err).Error("read JWT signing key history failed; reject all tokens (fail-closed)")
+		return nil
+	}
+	for _, k := range history {
 		if k != "" && k != active {
 			keys = append(keys, []byte(k))
 		}

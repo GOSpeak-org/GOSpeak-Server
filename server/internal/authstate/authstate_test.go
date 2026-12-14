@@ -24,6 +24,7 @@ type fakeBackend struct {
 	// 故障注入：非 nil 时对应方法返回该错误（用于轮换失败路径）。
 	getKeyErr     error
 	addHistoryErr error
+	historyErr    error
 	updateErr     error
 	updateCalls   int
 
@@ -103,8 +104,11 @@ func (f *fakeBackend) AddHistoryKey(key string) error {
 	return nil
 }
 
-func (f *fakeBackend) HistoryKeys() []string {
-	return append([]string(nil), f.history...)
+func (f *fakeBackend) HistoryKeys() ([]string, error) {
+	if f.historyErr != nil {
+		return nil, f.historyErr
+	}
+	return append([]string(nil), f.history...), nil
 }
 
 func (f *fakeBackend) MarkRefreshFamilyUsed(family string, _ time.Duration) (bool, error) {
@@ -356,5 +360,31 @@ func TestRotateSigningKey_AbortLogHasNoKeyMaterial(t *testing.T) {
 	}
 	if strings.Contains(out, old) {
 		t.Fatalf("log leaked signing key material: %q", out)
+	}
+}
+
+// 历史键读取失败必须 fail-closed：错误不能被当成「没有历史键」而只返回 active key，
+// 否则轮换前签发的 token 会被误判为签名无效，且存储故障被静默掩盖。
+func TestGetAllSigningKeys_FailsClosedWhenHistoryReadFails(t *testing.T) {
+	resetAuthState(t)
+	production = true
+	b := newFakeBackend()
+	SetBackend(b)
+
+	active := string(GetSigningKey())
+	if active == "" {
+		t.Fatal("expected an initial signing key")
+	}
+	b.historyErr = errors.New("kv read failed")
+
+	if keys := GetAllSigningKeys(); len(keys) != 0 {
+		t.Fatalf("history read failure must reject all keys (fail-closed), got %d keys", len(keys))
+	}
+
+	// 故障恢复后必须重新返回 active key，证明上面的空集只由错误触发。
+	b.historyErr = nil
+	keys := GetAllSigningKeys()
+	if len(keys) == 0 || string(keys[0]) != active {
+		t.Fatalf("after recovery keys = %v, want active key first", keys)
 	}
 }

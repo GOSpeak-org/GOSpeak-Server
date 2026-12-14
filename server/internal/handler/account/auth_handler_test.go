@@ -209,7 +209,7 @@ func (f *fakeAuthBackend) SetSigningKey(string, int64) error    { return nil }
 func (f *fakeAuthBackend) UpdateSigningKey(string, int64) error { return nil }
 func (f *fakeAuthBackend) GetCreatedAt() (int64, bool, error)   { return 0, false, nil }
 func (f *fakeAuthBackend) AddHistoryKey(string) error           { return nil }
-func (f *fakeAuthBackend) HistoryKeys() []string                { return nil }
+func (f *fakeAuthBackend) HistoryKeys() ([]string, error)       { return nil, nil }
 func (f *fakeAuthBackend) MarkRefreshFamilyUsed(string, time.Duration) (bool, error) {
 	return true, nil
 }

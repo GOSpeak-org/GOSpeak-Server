@@ -94,16 +94,28 @@ func (a *DomainCasbinAdapter) LoadPolicy(m casbinmodel.Model) error {
 		}
 	}
 
-	for _, code := range model.AssignableDomainPermissions {
-		for _, domainUUID := range domainUUIDs {
-			for _, roleName := range []string{model.DomainRoleOwner, model.DomainRoleAdmin} {
-				if err := persist.LoadPolicyArray([]string{
-					"p", domainRoleSubject(domainUUID, roleName), domainUUID, code,
-				}, m); err != nil {
-					return err
-				}
-			}
+	type adminRoleSubject struct {
+		subject    string
+		domainUUID string
+	}
+	adminSubjects := make([]adminRoleSubject, 0, len(domainUUIDs)*2)
+	for _, domainUUID := range domainUUIDs {
+		for _, roleName := range []string{model.DomainRoleOwner, model.DomainRoleAdmin} {
+			adminSubjects = append(adminSubjects, adminRoleSubject{
+				subject:    domainRoleSubject(domainUUID, roleName),
+				domainUUID: domainUUID,
+			})
 		}
+	}
+	rolePolicies := make([][]string, 0, len(model.AssignableDomainPermissions)*len(adminSubjects))
+	for _, code := range model.AssignableDomainPermissions {
+		for _, target := range adminSubjects {
+			rolePolicies = append(rolePolicies, []string{target.subject, target.domainUUID, code})
+		}
+	}
+	// 一次性写入整批策略，避免三重循环里逐条走 LoadPolicyArray 的 HasPolicy+AddPolicy。
+	if err := m.AddPolicies("p", "p", rolePolicies); err != nil {
+		return err
 	}
 
 	type permissionRow struct {

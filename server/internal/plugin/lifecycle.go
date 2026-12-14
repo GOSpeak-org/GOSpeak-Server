@@ -167,11 +167,15 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) error {
 	staging := filepath.Join(m.binDir(), ".install-target-"+strconvFormat(opts.URL))
 	md, stagedDir, err := m.fetchPlugin(ctx, opts, staging)
 	if err != nil {
-		_ = os.RemoveAll(staging)
+		if removeErr := os.RemoveAll(staging); removeErr != nil {
+			logger.WithComponent("plugin").Warnf("cleanup staging dir %s failed: %v", staging, removeErr)
+		}
 		return m.pluginFailure("install", opts.URL, err)
 	}
 	if err := m.npmInstall(ctx, stagedDir, md); err != nil {
-		_ = os.RemoveAll(stagedDir)
+		if removeErr := os.RemoveAll(stagedDir); removeErr != nil {
+			logger.WithComponent("plugin").Warnf("cleanup staged dir %s failed: %v", stagedDir, removeErr)
+		}
 		return m.pluginFailure("install", md.PluginID, err)
 	}
 	m.mu.Lock()

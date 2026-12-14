@@ -5,6 +5,7 @@ import (
 	"GOSpeak/internal/pkg"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nrednav/cuid2"
 	"gorm.io/gorm"
@@ -101,10 +102,6 @@ func migrateUserSearchIndexes(db *gorm.DB, dbType DatabaseEnum) error {
 // migrateOldSFUConfig handles migration from the old single-row sfu_configs
 // table (id as PK) to the new per-provider schema (provider as PK).
 // Detection uses PRAGMA table_info (SQLite) to check the primary key column.
-
-// migrateOldSFUConfig handles migration from the old single-row sfu_configs
-// table (id as PK) to the new per-provider schema (provider as PK).
-// Detection uses PRAGMA table_info (SQLite) to check the primary key column.
 func migrateOldSFUConfig(db *gorm.DB) error {
 	if !db.Migrator().HasTable("sfu_configs") {
 		return nil
@@ -116,12 +113,45 @@ func migrateOldSFUConfig(db *gorm.DB) error {
 	if pkColumn != "id" {
 		return nil
 	}
-	return db.Migrator().DropTable("sfu_configs")
-}
 
-// migrateBotTokensSchema 修复 bot_tokens DDL 中的 glebarez/modernec 不兼容问题：
-// 1) `permissions_json TEXT` 无反引号列名
-// 2) `DEFAULT "user"` 双引号字面量（modernc 会误解析为标识符）
+	type legacySFUConfig struct {
+		LiveKitHost   string    `gorm:"column:livekit_host"`
+		LiveKitKey    string    `gorm:"column:livekit_key"`
+		LiveKitSecret string    `gorm:"column:livekit_secret"`
+		CreatedAt     time.Time `gorm:"column:created_at"`
+		UpdatedAt     time.Time `gorm:"column:updated_at"`
+	}
+	var legacy legacySFUConfig
+	read := db.Raw("SELECT livekit_host, livekit_key, livekit_secret, created_at, updated_at FROM sfu_configs ORDER BY id LIMIT 1").Scan(&legacy)
+	if read.Error != nil {
+		return fmt.Errorf("migrate sfu_configs: read legacy row: %w", read.Error)
+	}
+
+	// 旧行必须先读进内存再重建表：直接 DropTable 会静默丢掉 LiveKit host/key/secret。
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Migrator().DropTable("sfu_configs"); err != nil {
+			return fmt.Errorf("migrate sfu_configs: drop legacy table: %w", err)
+		}
+		if err := tx.AutoMigrate(&model.SFUConfig{}); err != nil {
+			return fmt.Errorf("migrate sfu_configs: create provider table: %w", err)
+		}
+		if read.RowsAffected == 0 {
+			return nil
+		}
+		cfg := model.SFUConfig{
+			Provider:      "livekit",
+			LiveKitHost:   legacy.LiveKitHost,
+			LiveKitKey:    legacy.LiveKitKey,
+			LiveKitSecret: legacy.LiveKitSecret,
+			CreatedAt:     legacy.CreatedAt,
+			UpdatedAt:     legacy.UpdatedAt,
+		}
+		if err := tx.Create(&cfg).Error; err != nil {
+			return fmt.Errorf("migrate sfu_configs: backfill livekit row: %w", err)
+		}
+		return nil
+	})
+}
 
 // migrateBotTokensSchema 修复 bot_tokens DDL 中的 glebarez/modernec 不兼容问题：
 // 1) `permissions_json TEXT` 无反引号列名
@@ -189,9 +219,6 @@ func migrateBotTokensSchema(db *gorm.DB) error {
 
 // migrateEmailVerificationCodesSchema 清理 email_verification_codes 上历史残留的
 // 无反引号索引 DDL（glebarez 解析多行/无反引号索引定义时会 panic）。
-
-// migrateEmailVerificationCodesSchema 清理 email_verification_codes 上历史残留的
-// 无反引号索引 DDL（glebarez 解析多行/无反引号索引定义时会 panic）。
 func migrateEmailVerificationCodesSchema(db *gorm.DB) error {
 	if !db.Migrator().HasTable("email_verification_codes") {
 		return nil
@@ -213,26 +240,47 @@ func migrateDomainCUID2(db *gorm.DB) error {
 		ID   uint
 		UUID string
 	}
-	var rows []domainRow
-	if err := db.Table("domains").Select("id, uuid").Find(&rows).Error; err != nil {
-		return fmt.Errorf("load domains for cuid migration: %w", err)
+	// 所有引用域 UUID 的物理列；漏掉任何一张表都会留下孤儿引用。
+	refs := []struct{ table, column string }{
+		{table: "domain_members", column: "domain_uuid"},
+		{table: "room", column: "domain_uuid"},
+		{table: "domain_roles", column: "domain_uuid"},
+		{table: "domain_role_permissions", column: "domain_uuid"},
+		{table: "domain_room_groups", column: "domain_uuid"},
+		{table: "domain_room_layouts", column: "domain_uuid"},
+		{table: "user_domain_layout_items", column: "domain_uuid"},
+		{table: "domain_join_requests", column: "domain_uuid"},
+		{table: "domain_invites", column: "domain_uuid"},
+		{table: "domain_invite_redemptions", column: "domain_uuid"},
 	}
-	for _, row := range rows {
-		if !strings.Contains(row.UUID, "-") {
-			continue
+	// 单事务：任何一张引用表更新失败都回滚 domains.uuid，避免半迁移状态。
+	return db.Transaction(func(tx *gorm.DB) error {
+		var rows []domainRow
+		if err := tx.Table("domains").Select("id, uuid").Find(&rows).Error; err != nil {
+			return fmt.Errorf("load domains for cuid migration: %w", err)
 		}
-		next := cuid2.Generate()
-		if err := db.Table("domains").Where("id = ?", row.ID).Update("uuid", next).Error; err != nil {
-			return fmt.Errorf("migrate domain id %d: %w", row.ID, err)
+		for _, row := range rows {
+			if !strings.Contains(row.UUID, "-") {
+				continue
+			}
+			next := cuid2.Generate()
+			if err := tx.Table("domains").Where("id = ?", row.ID).Update("uuid", next).Error; err != nil {
+				return fmt.Errorf("migrate domain id %d: %w", row.ID, err)
+			}
+			for _, ref := range refs {
+				if err := tx.Table(ref.table).Where(ref.column+" = ?", row.UUID).Update(ref.column, next).Error; err != nil {
+					return fmt.Errorf("migrate %s for %s: %w", ref.table, row.UUID, err)
+				}
+			}
+			// announcements 以 scope_type=domain + scope_id 引用域，不可用 domain_uuid 列匹配。
+			if err := tx.Table("announcements").
+				Where("scope_type = ? AND scope_id = ?", model.AnnouncementScopeDomain, row.UUID).
+				Update("scope_id", next).Error; err != nil {
+				return fmt.Errorf("migrate announcements for %s: %w", row.UUID, err)
+			}
 		}
-		if err := db.Table("domain_members").Where("domain_uuid = ?", row.UUID).Update("domain_uuid", next).Error; err != nil {
-			return fmt.Errorf("migrate domain_members for %s: %w", row.UUID, err)
-		}
-		if err := db.Table("room").Where("domain_uuid = ?", row.UUID).Update("domain_uuid", next).Error; err != nil {
-			return fmt.Errorf("migrate rooms for %s: %w", row.UUID, err)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // migrateMuteUserUUID 把存量 mutes 表的数字用户外键回填为 UUID 字符串列，
@@ -495,8 +543,6 @@ func migrateConversationQueryIndexes(db *gorm.DB) error {
 	return nil
 }
 
-// migrateRoomPasswords 将存量明文房间密码升级为 bcrypt 哈希。
-
 // migrateMessageAuthorUUID 为存量消息回填稳定的作者 UUID，改名后历史消息仍可被本人编辑/删除。
 func migrateMessageAuthorUUID(db *gorm.DB) error {
 	if !db.Migrator().HasColumn("messages", "author_uuid") {
@@ -541,9 +587,6 @@ func EnsureDefaultDomain(db *gorm.DB, ownerUUID string) error {
 	}
 	return migrateDefaultDomain(db, ownerUUID)
 }
-
-// migrateDefaultDomain 创建默认 Domain、补齐 owner/成员；仅在首次创建默认 Domain 时，
-// 将无归属的存量房间归入其中。
 
 // migrateDefaultDomain 创建默认 Domain、补齐 owner/成员；仅在首次创建默认 Domain 时，
 // 将无归属的存量房间归入其中。

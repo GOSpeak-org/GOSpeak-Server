@@ -82,7 +82,7 @@ func (s *MessageService) Edit(roomUUID, messageUUID string, actor MessageActor, 
 	}
 
 	// 2) enqueue mutate
-	payload, _ := json.Marshal(map[string]interface{}{
+	payload, err := json.Marshal(map[string]interface{}{
 		"action":       "edit",
 		"message_uuid": messageUUID,
 		"content":      content,
@@ -91,6 +91,9 @@ func (s *MessageService) Edit(roomUUID, messageUUID string, actor MessageActor, 
 		"author_uuid":  actor.UserUUID,
 		"timestamp":    now,
 	})
+	if err != nil {
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "marshal edit job: "+err.Error())
+	}
 	enqueued := false
 	if s.queue != nil {
 		if err := s.queue.Publish(context.Background(), bus.JobEnvelope{
@@ -155,7 +158,7 @@ func (s *MessageService) Delete(roomUUID, messageUUID string, actor MessageActor
 
 	// 2) enqueue mutate
 	now := time.Now().UTC()
-	payload, _ := json.Marshal(map[string]interface{}{
+	payload, err := json.Marshal(map[string]interface{}{
 		"action":       "delete",
 		"message_uuid": messageUUID,
 		"room_uuid":    roomUUID,
@@ -163,6 +166,9 @@ func (s *MessageService) Delete(roomUUID, messageUUID string, actor MessageActor
 		"author_uuid":  actor.UserUUID,
 		"timestamp":    now,
 	})
+	if err != nil {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "marshal delete job: "+err.Error())
+	}
 	enqueued := false
 	if s.queue != nil {
 		if err := s.queue.Publish(context.Background(), bus.JobEnvelope{
@@ -221,13 +227,16 @@ func (s *MessageService) React(roomUUID, messageUUID string, actor MessageActor,
 
 	// 2) enqueue mutate
 	now := time.Now().UTC()
-	payload, _ := json.Marshal(map[string]interface{}{
+	payload, err := json.Marshal(map[string]interface{}{
 		"action":       "react",
 		"message_uuid": messageUUID,
 		"user_id":      actor.Identity,
 		"emoji":        emoji,
 		"timestamp":    now,
 	})
+	if err != nil {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "marshal react job: "+err.Error())
+	}
 	enqueued := false
 	if s.queue != nil {
 		if err := s.queue.Publish(context.Background(), bus.JobEnvelope{
@@ -290,13 +299,16 @@ func (s *MessageService) Unreact(roomUUID, messageUUID string, actor MessageActo
 
 	// 2) enqueue mutate
 	now := time.Now().UTC()
-	payload, _ := json.Marshal(map[string]interface{}{
+	payload, err := json.Marshal(map[string]interface{}{
 		"action":       "unreact",
 		"message_uuid": messageUUID,
 		"user_id":      actor.Identity,
 		"emoji":        emoji,
 		"timestamp":    now,
 	})
+	if err != nil {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "marshal unreact job: "+err.Error())
+	}
 	enqueued := false
 	if s.queue != nil {
 		if err := s.queue.Publish(context.Background(), bus.JobEnvelope{

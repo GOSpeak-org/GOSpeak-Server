@@ -309,7 +309,7 @@ func (s *ConversationService) SendDirect(senderIdentity, targetIdentity, content
 		}
 	}
 
-	payload, _ := json.Marshal(map[string]interface{}{
+	payload, err := json.Marshal(map[string]interface{}{
 		"uuid":            msgUUID,
 		"sender_identity": senderIdentity,
 		"target_identity": targetIdentity,
@@ -317,6 +317,9 @@ func (s *ConversationService) SendDirect(senderIdentity, targetIdentity, content
 		"client_nonce":    clientNonce,
 		"created_at":      now,
 	})
+	if err != nil {
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, "marshal private message job: "+err.Error())
+	}
 	enqueued := false
 	if s.queue != nil {
 		if err := s.queue.Publish(context.Background(), bus.JobEnvelope{

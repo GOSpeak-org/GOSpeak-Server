@@ -42,8 +42,9 @@ func TestAuthStore_BlacklistAndSigningKey(t *testing.T) {
 	if err != nil || !ok || val != "key-a" {
 		t.Fatalf("signing key=%q ok=%v err=%v", val, ok, err)
 	}
-	if hist := store.HistoryKeys(); len(hist) == 0 || hist[0] != "key-a" {
-		t.Fatalf("history=%v", hist)
+	hist, err := store.HistoryKeys()
+	if err != nil || len(hist) == 0 || hist[0] != "key-a" {
+		t.Fatalf("history=%v err=%v", hist, err)
 	}
 }
 
@@ -161,5 +162,44 @@ func TestAuthStore_IsBlacklistedErrPropagates(t *testing.T) {
 	}
 	if _, err := store.IsBlacklistedErr("jti"); err == nil {
 		t.Fatal("expected error from broken store")
+	}
+}
+
+// readFailWriteTrackKV 读取失败并记录是否有写入，用于证明读失败时不会覆盖历史键。
+type readFailWriteTrackKV struct {
+	nats.KeyValue
+	getErr error
+	puts   int
+}
+
+func (kv *readFailWriteTrackKV) Get(string) (nats.KeyValueEntry, error) {
+	return nil, kv.getErr
+}
+
+func (kv *readFailWriteTrackKV) Put(string, []byte) (uint64, error) {
+	kv.puts++
+	return 0, nil
+}
+
+func TestAuthStore_AddHistoryKeyDoesNotOverwriteWhenReadFails(t *testing.T) {
+	kv := &readFailWriteTrackKV{getErr: errBrokenKV}
+	store := &AuthStore{kv: kv}
+
+	if err := store.AddHistoryKey("key-new"); err == nil {
+		t.Fatal("AddHistoryKey must return the read error")
+	}
+	if kv.puts != 0 {
+		t.Fatalf("AddHistoryKey must not overwrite history when read fails, Put calls = %d", kv.puts)
+	}
+}
+
+func TestAuthStore_HistoryKeysPropagatesReadError(t *testing.T) {
+	store := &AuthStore{kv: brokenKV{}}
+	keys, err := store.HistoryKeys()
+	if err == nil {
+		t.Fatal("HistoryKeys must return the read error")
+	}
+	if keys != nil {
+		t.Fatalf("HistoryKeys keys = %v, want nil on error", keys)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"GOSpeak/internal/authstate"
+	"GOSpeak/internal/logger"
 )
 
 // AuthStore is multi-instance JWT auth state (blacklist + signing keys) backed
@@ -139,15 +140,16 @@ func (s *AuthStore) BlacklistToken(jti string, remaining time.Duration) error {
 	return s.put("bl."+jti, strconv.FormatInt(exp, 10))
 }
 
-// IsBlacklisted 吞掉底层错误按未黑名单返回，保持与 authstate.IsBlacklisted 一致的 fail-open 语义；
-// 安全敏感场景请使用 IsBlacklistedErr。
+// IsBlacklisted 是 Backend 接口的 fail-open 便捷实现：吞掉底层错误按未黑名单返回。
+// 注意它并不代表包级 authstate.IsBlacklisted 的语义——后者在后端报错时按已黑名单
+// （fail-closed）处理。安全敏感场景请直接使用 IsBlacklistedErr 自行决定策略。
 func (s *AuthStore) IsBlacklisted(jti string) bool {
 	ok, _ := s.IsBlacklistedErr(jti)
 	return ok
 }
 
 // IsBlacklistedErr 把底层错误上抛，供安全敏感调用方自行决定 fail-open/fail-closed；
-// authstate.IsBlacklisted 仍保持 fail-open，不改变现有行为。
+// 包级 authstate.IsBlacklisted 会把同样的错误按已黑名单（fail-closed）处理。
 func (s *AuthStore) IsBlacklistedErr(jti string) (bool, error) {
 	if jti == "" {
 		return false, nil
@@ -164,7 +166,9 @@ func (s *AuthStore) IsBlacklistedErr(jti string) (bool, error) {
 		return true, nil
 	}
 	if time.Now().Unix() > exp {
-		_ = s.del("bl." + jti)
+		if err := s.del("bl." + jti); err != nil {
+			logger.WithComponent("AuthKV").WithError(err).Warnf("delete expired blacklist entry failed: jti=%s", jti)
+		}
 		return false, nil
 	}
 	return true, nil
@@ -279,7 +283,10 @@ func (s *AuthStore) AddHistoryKey(key string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, _, _ := s.get("jwt.history")
+	cur, _, err := s.get("jwt.history")
+	if err != nil {
+		return err
+	}
 	parts := []string{}
 	if cur != "" {
 		parts = strings.Split(cur, "\n")
@@ -299,10 +306,15 @@ func (s *AuthStore) AddHistoryKey(key string) error {
 	return s.put("jwt.history", strings.Join(out, "\n"))
 }
 
-func (s *AuthStore) HistoryKeys() []string {
+// HistoryKeys 返回历史签名键列表。读取失败必须上抛：调用方需要 fail-closed，
+// 不能把存储故障当成「没有历史键」放行旧 token。
+func (s *AuthStore) HistoryKeys() ([]string, error) {
 	val, ok, err := s.get("jwt.history")
-	if err != nil || !ok || val == "" {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if !ok || val == "" {
+		return nil, nil
 	}
 	parts := strings.Split(val, "\n")
 	out := make([]string, 0, len(parts))
@@ -311,5 +323,5 @@ func (s *AuthStore) HistoryKeys() []string {
 			out = append(out, p)
 		}
 	}
-	return out
+	return out, nil
 }

@@ -431,8 +431,8 @@ func StartGin(env EnvEnum) error {
 			_, err := domainSvc.GetByUUID(domainUUID)
 			return err == nil
 		},
-		BlacklistChecker:       authstate.IsBlacklistedErr,
-		AuthCookieName:         cfg.AccessCookieName,
+		BlacklistChecker: authstate.IsBlacklistedErr,
+		AuthCookieName:   cfg.AccessCookieName,
 	})
 	// 改密/改角色成功后主动失效 token 版本缓存，消除 ≤1 TTL 的旧值窗口；
 	// 同时清默认口令门禁缓存，避免改密后新会话被旧 needsChange 结果误拦。
@@ -592,7 +592,9 @@ func StartGin(env EnvEnum) error {
 		closeEventBus:         closeEventBus,
 		stopMuteExpiryScanner: stopMuteExpiryScanner,
 		stopPluginManager: func(ctx context.Context) error {
-			_ = hookDispatcher.Close()
+			if err := hookDispatcher.Close(); err != nil {
+				logger.WithComponent("plugin").Errorf("close hook dispatcher: %v", err)
+			}
 			return pluginManager.Stop(ctx)
 		},
 	})

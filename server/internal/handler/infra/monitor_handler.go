@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"runtime"
@@ -93,9 +94,12 @@ func (h *MonitorHandler) HealthStream(c *gin.Context) {
 
 	// 连接建立立即推送一次，避免前端空窗
 	snap0 := h.Collect()
-	data0, _ := json.Marshal(snap0)
-	_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", data0)
-	c.Writer.Flush()
+	if data0, err := json.Marshal(snap0); err != nil {
+		log.Printf("[Monitor] marshal initial snapshot failed: %v", err)
+	} else {
+		_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", data0)
+		c.Writer.Flush()
+	}
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -108,7 +112,11 @@ func (h *MonitorHandler) HealthStream(c *gin.Context) {
 			return
 		case <-ticker.C:
 			snap := h.Collect()
-			data, _ := json.Marshal(snap)
+			data, err := json.Marshal(snap)
+			if err != nil {
+				log.Printf("[Monitor] marshal snapshot failed: %v", err)
+				continue
+			}
 			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
 				return
 			}

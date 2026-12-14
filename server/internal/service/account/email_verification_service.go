@@ -114,7 +114,11 @@ func (s *EmailVerificationService) SendCode(email, scene, ip string, userID *uin
 		}
 	}
 
-	code := generateNumericCode(6)
+	code, err := generateNumericCode(6)
+	if err != nil {
+		logger.WithComponent("EmailVerification").WithError(err).Error("[email-verification] generate numeric code failed")
+		return 0, pkg.NewAppErrorWithCause(pkg.INTERNAL_ERROR, err, "failed to generate verification code")
+	}
 	if err := s.repo.Create(&model.EmailVerificationCode{
 		Email:        email,
 		Scene:        scene,
@@ -213,7 +217,12 @@ func isSupportedEmailScene(scene string) bool {
 	}
 }
 
-func generateNumericCode(length int) string {
+// generateNumericCode 生成固定长度的数字验证码。
+// 随机源失败必须上抛：返回 000000 之类的固定码会让验证码形同虚设。
+func generateNumericCode(length int) (string, error) {
+	if length <= 0 {
+		return "", fmt.Errorf("invalid numeric code length %d", length)
+	}
 	max := 1
 	for range length {
 		max *= 10
@@ -221,8 +230,8 @@ func generateNumericCode(length int) string {
 	min := max / 10
 	n, err := rand.Int(rand.Reader, big.NewInt(int64(max-min)))
 	if err != nil {
-		return fmt.Sprintf("%0*d", length, 0)
+		return "", fmt.Errorf("crypto/rand failed: %w", err)
 	}
 	value := int(n.Int64()) + min
-	return fmt.Sprintf("%0*d", length, value)
+	return fmt.Sprintf("%0*d", length, value), nil
 }
