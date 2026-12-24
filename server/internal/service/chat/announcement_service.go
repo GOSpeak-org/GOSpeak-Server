@@ -360,9 +360,11 @@ func (s *AnnouncementService) deliver(a *model.Announcement, dto AnnouncementDTO
 		log.Printf("[Announcement] list domain members failed scope=%s: %v", a.ScopeID, err)
 		return
 	}
+	targets := make([]string, 0, len(members))
 	for i := range members {
-		if err := notify.NotifyUser(ctx, s.bus, members[i].UserUUID, EventAnnouncementNew, dto); err != nil {
-			log.Printf("[Announcement] notify user %s failed: %v", members[i].UserUUID, err)
-		}
+		targets = append(targets, members[i].UserUUID)
+	}
+	if err := notify.NotifyUsers(ctx, s.bus, targets, EventAnnouncementNew, dto); err != nil {
+		log.Printf("[Announcement] notify domain members failed scope=%s (%d members): %v", a.ScopeID, len(targets), err)
 	}
 }

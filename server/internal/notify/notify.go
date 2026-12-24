@@ -10,6 +10,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"GOSpeak/internal/pkg"
@@ -56,6 +57,31 @@ func NotifyUser(ctx context.Context, bus EventBus, userUUID, event string, paylo
 		return fmt.Errorf("notify user %s: %w", userUUID, err)
 	}
 	return nil
+}
+
+// NotifyUsers 向一批用户逐一投递同一事件（如域公告发布时通知全部成员）。
+// 公共入参只校验一次，空 UUID 项跳过；单个用户失败不影响其余用户，
+// 所有失败按 errors.Join 合并返回，调用方按一次错误记录即可。
+func NotifyUsers(ctx context.Context, bus EventBus, userUUIDs []string, event string, payload interface{}) error {
+	if bus == nil {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "notify: nil event bus")
+	}
+	if event == "" {
+		return pkg.NewAppError(pkg.INVALID_PARAMS, "notify: empty event")
+	}
+	if _, isBytes := payload.([]byte); isBytes {
+		return pkg.NewAppError(pkg.INTERNAL_ERROR, "notify: payload must not be []byte")
+	}
+	var errs []error
+	for _, userUUID := range userUUIDs {
+		if userUUID == "" {
+			continue
+		}
+		if err := bus.PublishRoom(ctx, UserRoom(userUUID), event, payload); err != nil {
+			errs = append(errs, fmt.Errorf("notify user %s: %w", userUUID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // NotifyAll 向所有在线连接推送。
