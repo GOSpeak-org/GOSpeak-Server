@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -26,10 +25,7 @@ import (
 	"GOSpeak/internal/metrics"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/plugin"
-	"GOSpeak/internal/plugin/gen"
 	"GOSpeak/internal/policy"
-	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 	"GOSpeak/internal/router"
 	"GOSpeak/internal/service/account"
@@ -46,7 +42,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/nats-io/nats.go"
-	"google.golang.org/grpc"
 )
 
 type EnvEnum string
@@ -201,21 +196,6 @@ func StartGin(env EnvEnum) error {
 		return fmt.Errorf("failed to init event bus: %w", err)
 	}
 
-	pluginLis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("failed to listen plugin api: %w", err)
-	}
-	grpcServer := grpc.NewServer()
-	hookRegistry := plugin.NewHookRegistry()
-	var pluginManager *plugin.Manager
-	hookDispatcher := plugin.NewHookDispatcher(hookRegistry, func(pluginID string) {
-		if pluginManager != nil {
-			_ = pluginManager.Disable(context.Background(), pluginID)
-		}
-	})
-	pages := plugin.NewPageProxy()
-	bp := plugin.NewBrowserProxy(pages, middleware.CurrentUserUUID)
-
 	permSvc.SetEventBus(eventBus)
 	domainSvc.SetEventBus(eventBus)
 	muteSvc.SetEventBus(eventBus)
@@ -280,15 +260,6 @@ func StartGin(env EnvEnum) error {
 		if p, err := bus.DecodePayload[events.RoomListChangedPayload](payload); err == nil {
 			signalHub.BroadcastRoomList(p.DomainUUID)
 		}
-	})
-	dispatcher.Register(protocol.EventMessageCreated, func(payload interface{}) {
-		hookDispatcher.Dispatch(context.Background(), protocol.EventMessageCreated, payload)
-	})
-	dispatcher.Register(protocol.EventMemberJoined, func(payload interface{}) {
-		hookDispatcher.Dispatch(context.Background(), protocol.EventMemberJoined, payload)
-	})
-	dispatcher.Register(protocol.EventMemberLeft, func(payload interface{}) {
-		hookDispatcher.Dispatch(context.Background(), protocol.EventMemberLeft, payload)
 	})
 	if nb, ok := eventBus.(*bus.NATSBus); ok {
 		nb.SetRemoteHook(func(event string, payload interface{}) {
@@ -373,38 +344,6 @@ func StartGin(env EnvEnum) error {
 	permH := hAccount.NewPermissionHandler(permSvc)
 	muteH := hChat.NewMuteHandler(muteSvc, userSvc, signalHub, auditSvc)
 	pushTokenH := hAccount.NewPushTokenHandler(pushTokenSvc)
-	pluginRoot := os.Getenv("GOSPEAK_PLUGIN_ROOT")
-	if pluginRoot == "" {
-		pluginRoot = "/app/plugins"
-	}
-	pluginManager = plugin.NewManager(pluginRoot, func(_ context.Context, req *gen.RegisterRequest) (*gen.RegisterResponse, error) {
-		hookRegistry.Register(req.GetPluginId(), req.GetHookEndpoint(), req.GetHookTypes())
-		for _, page := range req.GetPages() {
-			if err := pages.Confirm(req.GetPluginId(), page.GetMode(), page.GetRoutePath(), page.GetEntryUrl()); err != nil {
-				return nil, err
-			}
-		}
-		return &gen.RegisterResponse{ApiEndpoint: pluginLis.Addr().String()}, nil
-	})
-	pluginManager.SetPageConfirmer(pages)
-	pluginManager.SetRegistrationStore(repository.NewPluginRegistrationStore(db))
-	apiSvc, err := plugin.NewAPIService(plugin.APIDeps{
-		UserSvc:    userSvc,
-		RoomSvc:    roomSvc,
-		MuteSvc:    muteSvc,
-		Auditor:    auditSvc,
-		ConfigRepo: plugin.NewPluginConfigStore(db),
-		KVRepo:     plugin.NewPluginKVStore(db),
-		Dedup:      plugin.NewPluginDedup(db),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to init plugin api service: %w", err)
-	}
-	apiSvc.WithStats(pluginManager)
-	gen.RegisterPluginAPIServiceServer(grpcServer, apiSvc)
-	pluginSvc := infra.NewPluginService(db, pluginManager)
-	pluginH := hInfra.NewPluginHandler(pluginSvc)
-
 	// 临时禁言到期扫描：ListActiveMutes 会清理过期记录并触发 onExpired（广播 + SFU 恢复）。
 	// 之前的到期清理依赖查询路径惰性触发，无定时任务时到期后订阅端会残留静音状态。
 	// stop 必须保存并交给优雅关闭：否则关闭时扫描器仍在跑，会继续广播/调 SFU。
@@ -451,7 +390,6 @@ func StartGin(env EnvEnum) error {
 	conversationH := hChat.NewConversationHandler(conversationSvc)
 
 	monitorH := hInfra.NewMonitorHandler(signalHub, cfg, newServerInfraStats(eventBus))
-	monitorH.SetPluginStats(pluginStatsProvider{manager: pluginManager})
 	systemUpdateH := hInfra.NewSystemUpdateHandler(infra.NewSystemUpdateService())
 
 	// Prometheus /metrics：业务指标快照 + HTTP 请求指标，可选用 METRICS_TOKEN 保护。
@@ -518,9 +456,6 @@ func StartGin(env EnvEnum) error {
 		Audit:        auditH,
 		Announcement: announcementH,
 		PushToken:    pushTokenH,
-		Plugin:       pluginH,
-		PageProxy:    pages,
-		BrowserProxy: bp,
 	})
 
 	port := cfg.ServerPort
@@ -565,16 +500,6 @@ func StartGin(env EnvEnum) error {
 		Handler: rootHandler,
 	}
 
-	go func() {
-		if err := grpcServer.Serve(pluginLis); err != nil {
-			logger.WithComponent("PluginAPI").Errorf("serve error: %v", err)
-		}
-	}()
-	// 插件管理器启动失败不阻断主服务：只记录错误并继续。
-	if err := pluginManager.Start(context.Background()); err != nil {
-		logger.WithComponent("plugin").Errorf("plugin runtime init failed: %v; plugins disabled, main service continues", err)
-	}
-
 	// 优雅关闭：监听系统信号，先关 WebSocket 连接再关 HTTP
 	go runGracefulShutdown(shutdownDeps{
 		srv:                   srv,
@@ -583,12 +508,6 @@ func StartGin(env EnvEnum) error {
 		auditSvc:              auditSvc,
 		closeEventBus:         closeEventBus,
 		stopMuteExpiryScanner: stopMuteExpiryScanner,
-		stopPluginManager: func(ctx context.Context) error {
-			if err := hookDispatcher.Close(); err != nil {
-				logger.WithComponent("plugin").Errorf("close hook dispatcher: %v", err)
-			}
-			return pluginManager.Stop(ctx)
-		},
 	})
 
 	if err := serveHTTP(srv, cfg.TLSCertFile, cfg.TLSKeyFile); err != nil && err != http.ErrServerClosed {

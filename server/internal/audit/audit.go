@@ -24,12 +24,11 @@ const (
 
 // 审计动作常量
 const (
-	ActionKickMember  = "kick_member"
-	ActionMuteUser    = "mute_user"
-	ActionUnmuteUser  = "unmute_user"
-	ActionDeleteRoom  = "delete_room"
-	ActionDeleteUser  = "delete_user"
-	ActionPluginWrite = "plugin_write"
+	ActionKickMember = "kick_member"
+	ActionMuteUser   = "mute_user"
+	ActionUnmuteUser = "unmute_user"
+	ActionDeleteRoom = "delete_room"
+	ActionDeleteUser = "delete_user"
 )
 
 // 审计目标类型
@@ -38,24 +37,21 @@ const (
 	TargetRoom   = "room"
 	TargetUser   = "user"
 	TargetMute   = "mute"
-	TargetPlugin = "plugin"
 )
 
 var (
 	validActions = map[string]struct{}{
-		ActionKickMember:  {},
-		ActionMuteUser:    {},
-		ActionUnmuteUser:  {},
-		ActionDeleteRoom:  {},
-		ActionDeleteUser:  {},
-		ActionPluginWrite: {},
+		ActionKickMember: {},
+		ActionMuteUser:   {},
+		ActionUnmuteUser: {},
+		ActionDeleteRoom: {},
+		ActionDeleteUser: {},
 	}
 	validTargetTypes = map[string]struct{}{
 		TargetMember: {},
 		TargetRoom:   {},
 		TargetUser:   {},
 		TargetMute:   {},
-		TargetPlugin: {},
 	}
 )
 

@@ -1,6 +1,0 @@
-plugin_id: com.example.e2e
-name: E2E fixture plugin
-version: 1.0.0
-runtime: node
-command: ["node", "index.js"]
-npm_args: ["--offline", "--ignore-scripts"]

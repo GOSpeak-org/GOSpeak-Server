@@ -5,8 +5,6 @@ import {
 } from "node:child_process";
 import {
 	appendFileSync,
-	copyFileSync,
-	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -16,10 +14,9 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
-import { createServer } from "node:http";
 
 const setupDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(setupDir, "..");
@@ -31,93 +28,6 @@ interface ServerState {
 	child: ChildProcessWithoutNullStreams;
 	dir: string;
 	port: number;
-	extra: PluginFixture;
-}
-
-interface PluginFixture {
-	root: string;
-	source: string;
-	pageURL: string;
-	pageServer: ReturnType<typeof createServer>;
-}
-
-interface ExtraServerInfo {
-	plugin_root?: string;
-	plugin_source?: string;
-	plugin_page_url?: string;
-}
-
-function preparePluginFixture(): PluginFixture {
-	const root = join(runtimeDir, "plugins");
-	rmSync(root, { recursive: true, force: true });
-	mkdirSync(root, { recursive: true });
-	writeFileSync(join(root, "runtimes.yaml"), `node: ${process.execPath}\n`, { mode: 0o600 });
-
-	const source = join(runtimeDir, "plugin-repo");
-	rmSync(source, { recursive: true, force: true });
-	mkdirSync(source, { recursive: true });
-	const fixtureDir = join(setupDir, "plugin", "testdata", "e2e-plugin");
-	for (const name of readdirSync(fixtureDir)) {
-		cpSync(join(fixtureDir, name), join(source, name), { recursive: true });
-	}
-	// 目录结构已从「app/ 平铺」改为「server 子仓 + client 子仓」：
-	// 这两条路径若继续指向 app/*，整套集成测试会在 globalSetup 阶段直接失败。
-	copyFileSync(
-		join(repoRoot, "server/plugin/proto/plugin.proto"),
-		join(source, "plugin.proto"),
-	);
-	cpSync(
-		join(repoRoot, "..", "client/packages/plugin-sdk/node_modules"),
-		join(source, "vendor", "node_modules"),
-		{
-			recursive: true,
-			dereference: true,
-		},
-	);
-	writeFileSync(
-		join(source, "package.json"),
-		JSON.stringify(
-			{
-				name: "com.example.e2e",
-				version: "1.0.0",
-				private: true,
-				type: "module",
-			},
-			null,
-			2,
-		),
-	);
-	writeFileSync(
-		join(source, "package-lock.json"),
-		JSON.stringify(
-			{
-				name: "com.example.e2e",
-				version: "1.0.0",
-				lockfileVersion: 3,
-				requires: true,
-				packages: { "": { name: "com.example.e2e", version: "1.0.0" } },
-			},
-			null,
-			2,
-		),
-	);
-	if (!existsSync(join(source, ".git"))) {
-		execFileSync("git", ["init", "-q"], { cwd: source });
-		execFileSync("git", ["config", "user.email", "e2e@gospeak.invalid"], {
-			cwd: source,
-		});
-		execFileSync("git", ["config", "user.name", "GOSpeak E2E"], {
-			cwd: source,
-		});
-		execFileSync("git", ["add", "."], { cwd: source });
-		execFileSync("git", ["commit", "-q", "-m", "fixture"], { cwd: source });
-	}
-
-	const pageServer = createServer((_req, res) => {
-		res.writeHead(200, { "Content-Type": "text/html" });
-		res.end("<!doctype html><title>plugin e2e</title><p>ok</p>");
-	});
-	return { root, source, pageURL: "", pageServer };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -162,10 +72,7 @@ function getFreePort(): Promise<number> {
 	});
 }
 
-async function waitForServer(
-	state: ServerState,
-	extra: ExtraServerInfo,
-): Promise<void> {
+async function waitForServer(state: ServerState): Promise<void> {
 	const url = `http://127.0.0.1:${state.port}`;
 	const deadline = Date.now() + 90_000;
 	while (Date.now() < deadline) {
@@ -181,17 +88,7 @@ async function waitForServer(
 				if (body.status === "ok") {
 					writeFileSync(
 						serverInfoPath,
-						JSON.stringify(
-							{
-								url,
-								...extra,
-								plugin_root: state.extra.root,
-								plugin_source: state.extra.source,
-								plugin_page_url: state.extra.pageURL,
-							},
-							null,
-							2,
-						),
+						JSON.stringify({ url }, null, 2),
 					);
 					return;
 				}
@@ -270,12 +167,6 @@ export default async function setup(): Promise<() => Promise<void>> {
 		);
 	}
 
-	const extra = preparePluginFixture();
-	const pagePort = await getFreePort();
-	await new Promise<void>((resolvePromise) =>
-		extra.pageServer.listen(pagePort, "127.0.0.1", resolvePromise),
-	);
-	extra.pageURL = `http://127.0.0.1:${pagePort}/`;
 	const port = await getFreePort();
 	const dir = mkdtempSync(join(runtimeDir, "server-"));
 	const logFile = join(dir, "server.log");
@@ -284,7 +175,7 @@ export default async function setup(): Promise<() => Promise<void>> {
 		// 只透出运行 Go 二进制所需的最小环境：避免开发者的 GOSPEAK_ENV_FILE /
 		// 生产密钥类变量进入被测进程，保证集成测试可复现、与本地 shell 无关。
 		env: {
-			PATH: dirname(process.execPath) + delimiter + (process.env.PATH ?? ""),
+			PATH: process.env.PATH ?? "",
 			HOME: process.env.HOME ?? "",
 			TMPDIR: process.env.TMPDIR ?? "",
 			APP_ENV: "test",
@@ -317,9 +208,6 @@ export default async function setup(): Promise<() => Promise<void>> {
 			STORAGE_LOCAL_DIR: join(dir, "uploads"),
 			EMAIL_ENABLED: "false",
 			JWT_KEY: "integration-test-jwt-key",
-			GOSPEAK_PLUGIN_ROOT: extra.root,
-			GOSPEAK_TEST_PLUGIN_SOURCE: extra.source,
-			GOSPEAK_TEST_PAGE_URL: extra.pageURL,
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -327,13 +215,9 @@ export default async function setup(): Promise<() => Promise<void>> {
 	child.stdout.on("data", (chunk: Buffer) => appendFileSync(logFile, chunk));
 	child.stderr.on("data", (chunk: Buffer) => appendFileSync(logFile, chunk));
 
-	const state: ServerState = { child, dir, port, extra };
+	const state: ServerState = { child, dir, port };
 	try {
-		await waitForServer(state, {
-			plugin_root: extra.root,
-			plugin_source: extra.source,
-			plugin_page_url: extra.pageURL,
-		});
+		await waitForServer(state);
 	} catch (error) {
 		// 启动失败不能留下孤儿进程/临时目录：先杀子进程，打印日志尾巴，再清理后重抛。
 		await stopServer(child);
@@ -350,6 +234,5 @@ export default async function setup(): Promise<() => Promise<void>> {
 		await stopServer(child);
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(serverInfoPath, { force: true });
-		extra.pageServer.close();
 	};
 }

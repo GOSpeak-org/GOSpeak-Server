@@ -7,7 +7,6 @@ import (
 	"GOSpeak/internal/bus"
 	hInfra "GOSpeak/internal/handler/infra"
 	"GOSpeak/internal/metrics"
-	"GOSpeak/internal/plugin"
 	"GOSpeak/internal/repository"
 )
 
@@ -43,18 +42,6 @@ func (s serverInfraStats) BusDroppedPublish() uint64 {
 	return bus.GetStats(s.eventBus).DroppedPublish
 }
 
-type pluginStatsProvider struct {
-	manager *plugin.Manager
-}
-
-func (p pluginStatsProvider) PluginStats() hInfra.PluginStats {
-	s := p.manager.PluginStats()
-	return hInfra.PluginStats{
-		Registered: s.Registered, Active: s.Active, Restarts: s.Restarts,
-		APIRequests: s.APIRequests, APIErrors: s.APIErrors,
-	}
-}
-
 // toMetricsSnapshot 将健康快照转换为 Prometheus 指标，适配逻辑留在组合根。
 func toMetricsSnapshot(snap hInfra.HealthSnapshot) metrics.Snapshot {
 	return metrics.Snapshot{
@@ -74,10 +61,5 @@ func toMetricsSnapshot(snap hInfra.HealthSnapshot) metrics.Snapshot {
 		DiskUsedMB:             snap.DiskUsedMB,
 		DiskTotalMB:            snap.DiskTotalMB,
 		DiskPercent:            snap.DiskPercent,
-		PluginRegistered:       snap.PluginRegistered,
-		PluginActive:           snap.PluginActive,
-		PluginRestarts:         snap.PluginRestarts,
-		PluginAPICalls:         snap.PluginAPICalls,
-		PluginAPIErrors:        snap.PluginAPIErrors,
 	}
 }

@@ -16,10 +16,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s 
 FROM alpine:3.21
 ARG VERSION=dev
 ARG COMMIT=unknown
-RUN apk add --no-cache ca-certificates tzdata wget nodejs npm \
-    && mkdir -p /opt/gospeak/runtimes/node/bin \
-    && ln -s /usr/bin/node /opt/gospeak/runtimes/node/bin/node \
-    && ln -s /usr/bin/npm /opt/gospeak/runtimes/node/bin/npm \
+RUN apk add --no-cache ca-certificates tzdata wget \
     && addgroup -S app && adduser -S -G app app
 WORKDIR /app
 COPY --from=go-builder /gospeak /app/gospeak
@@ -28,7 +25,6 @@ RUN printf '%s\n' "${VERSION}" > /app/VERSION \
 RUN mkdir -p /app/db /app/logs /app/uploads /app/nats \
     && chown -R app:app /app
 
-ENV PATH=/opt/gospeak/runtimes/node/bin:$PATH
 ENV GIN_MODE=release
 ENV SERVER_PORT=8998
 ENV DB_PATH=/app/db/app.db

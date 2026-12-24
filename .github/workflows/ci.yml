@@ -91,43 +91,6 @@ jobs:
         working-directory: server
         run: go vet ./...
 
-  proto-check:
-    name: Proto gen-diff
-    needs: changes
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: server/go.mod
-          cache: false
-      - uses: ./.github/actions/go-build-cache
-        with:
-          go-sum-path: server/go.sum
-          cache-prefix: server-proto
-      - name: Install protoc
-        # 固定版本：apt 自带的 protobuf-compiler（3.21.12）会把生成物的
-        # "protoc vX" 注释写成另一个值，让 gen-diff 恒红；生成物由 36.2 产出。
-        env:
-          PROTOC_VERSION: "36.2"
-        run: |
-          set -euo pipefail
-          url="https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
-          curl -sSfL "$url" -o /tmp/protoc.zip
-          unzip -q /tmp/protoc.zip -d /tmp/protoc
-          /tmp/protoc/bin/protoc --version
-          echo "/tmp/protoc/bin" >> "$GITHUB_PATH"
-      - name: Install protoc Go plugins
-        run: |
-          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
-          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
-      - name: Verify generated plugin proto is up to date
-        working-directory: server
-        run: |
-          protoc -I plugin/proto --go_out=internal/plugin/gen --go_opt=paths=source_relative --go-grpc_out=internal/plugin/gen --go-grpc_opt=paths=source_relative plugin.proto
-          git diff --exit-code -- internal/plugin/gen
-
   test-server:
     name: Test Server (Go)
     needs: changes
@@ -255,30 +218,17 @@ jobs:
       - name: Lint workflows
         run: /tmp/actionlint -color
 
-  proxyrules-sync:
-    name: Proxyrules sync
-    # 服务端插件代理用的是 proxyrules 的等价副本（源实现在 GOSpeak-Client 仓）。
-    # 无条件运行：gate 要求本 job 为 success，按路径跳过会变成 skipped 把 PR 卡死。
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify server proxyrules copy matches client source
-        run: node scripts/check-proxyrules-sync.mjs
-
   gate:
     name: CI Gate
     if: always()
     # 只聚合 Server 仓自身的 job；JS / 桌面 / 移动端检查已拆到 Client 仓。
-    needs: [lint, test-server, test-server-race, test-scripts, protocol-check, proto-check, proxyrules-sync, workflow-lint]
+    needs: [lint, test-server, test-server-race, test-scripts, protocol-check, workflow-lint]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required checks
         env:
           LINT_RESULT: ${{ needs.lint.result }}
           PROTOCOL_CHECK_RESULT: ${{ needs.protocol-check.result }}
-          PROTO_CHECK_RESULT: ${{ needs.proto-check.result }}
-          PROXYRULES_SYNC_RESULT: ${{ needs.proxyrules-sync.result }}
           TEST_SERVER_RESULT: ${{ needs.test-server.result }}
           TEST_SERVER_RACE_RESULT: ${{ needs.test-server-race.result }}
           TEST_SCRIPTS_RESULT: ${{ needs.test-scripts.result }}
@@ -288,15 +238,6 @@ jobs:
           # 协议漂移检查是必过项：不接受 skipped。
           if [ "$PROTOCOL_CHECK_RESULT" != "success" ]; then
             echo "required protocol gen-diff check did not pass: $PROTOCOL_CHECK_RESULT" >&2
-            exit 1
-          fi
-          if [ "$PROTO_CHECK_RESULT" != "success" ]; then
-            echo "required proto gen-diff check did not pass: $PROTO_CHECK_RESULT" >&2
-            exit 1
-          fi
-          # proxyrules 副本漂移同样是必过项：它不是代码风格问题，是安全规则分叉。
-          if [ "$PROXYRULES_SYNC_RESULT" != "success" ]; then
-            echo "required proxyrules sync check did not pass: $PROXYRULES_SYNC_RESULT" >&2
             exit 1
           fi
           for result in "$LINT_RESULT" "$TEST_SERVER_RESULT" "$TEST_SERVER_RACE_RESULT" "$TEST_SCRIPTS_RESULT" "$WORKFLOW_LINT_RESULT"; do

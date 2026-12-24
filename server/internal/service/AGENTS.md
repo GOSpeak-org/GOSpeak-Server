@@ -12,7 +12,7 @@
 | `domain` | 域、域布局、邀请与入域审核 | `domain_service` `domain_layout_service` `domain_casbin` `user_group_service` `invite_service` `invite_join_service` `join_request_service` `invite_code` |
 | `chat` | 消息、会话、公告与禁言 | `message_service` `message_history` `message_mutation` `message_jobs` `conversation_service` `announcement_service` `mute_service` |
 | `room` | 房间、房间布局与 SFU 配置 | `room_service` `room_layout_service` `sfu_service` `sfu_config_service` |
-| `infra` | 存储配置、插件与系统更新 | `storage_service` `plugin_service` `system_update_service` |
+| `infra` | 存储配置与系统更新 | `storage_service` `system_update_service` |
 | `events` | 内部事件常量与 payload 别名（`internal/protocol` 的单一事实源出口）+ 共享 `CacheBus` 接口 | `events.go` |
 | `testutil` | 子包测试共用的断言辅助（不参与生产构建） | `errors.go` |
 

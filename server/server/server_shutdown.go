@@ -22,7 +22,6 @@ type shutdownDeps struct {
 	auditSvc              *audit.Service
 	closeEventBus         func()
 	stopMuteExpiryScanner func()
-	stopPluginManager     func(ctx context.Context) error
 }
 
 func runGracefulShutdown(deps shutdownDeps) {
@@ -52,16 +51,7 @@ func runGracefulShutdown(deps shutdownDeps) {
 		logger.WithComponent("WS").Info("websocket connections closed")
 	}
 
-	// 4) 停止插件管理器：HookDispatcher 已随 WS/HTTP 停止，下一步才关 bus
-	if deps.stopPluginManager != nil {
-		pluginCtx, pluginCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := deps.stopPluginManager(pluginCtx); err != nil {
-			logger.WithComponent("PluginManager").Errorf("shutdown error: %v", err)
-		}
-		pluginCancel()
-	}
-
-	// 5) close event bus last
+	// 4) close event bus last
 	authstate.StopKeyRotationLoop()
 	logger.WithComponent("EventBus").Info("closing event bus")
 	deps.closeEventBus()

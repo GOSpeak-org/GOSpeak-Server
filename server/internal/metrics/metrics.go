@@ -34,12 +34,6 @@ type Snapshot struct {
 	DiskUsedMB  float64
 	DiskTotalMB float64
 	DiskPercent float64
-
-	PluginRegistered int
-	PluginActive     int
-	PluginRestarts   uint64
-	PluginAPICalls   uint64
-	PluginAPIErrors  uint64
 }
 
 // Server 持有 Prometheus registry 与 HTTP 请求指标。
@@ -66,11 +60,6 @@ type Server struct {
 	diskTotalBytes         prometheus.Gauge
 	diskPercent            prometheus.Gauge
 	cpuPercent             prometheus.Gauge
-	pluginInstalled        prometheus.Gauge
-	pluginActive           prometheus.Gauge
-	pluginRestarts         prometheus.Gauge
-	pluginAPICalls         prometheus.Gauge
-	pluginAPIErrors        prometheus.Gauge
 }
 
 // New 创建指标服务。snapshot 为空时业务 gauge 保持 0。
@@ -155,26 +144,6 @@ func New(snapshot func() Snapshot) *Server {
 			Name: "gospeak_cpu_percent",
 			Help: "Sampled host CPU usage percentage.",
 		}),
-		pluginInstalled: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_installed",
-			Help: "Number of registered plugins.",
-		}),
-		pluginActive: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_active",
-			Help: "Number of running plugins.",
-		}),
-		pluginRestarts: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_restarts",
-			Help: "Total plugin process restarts observed by this process.",
-		}),
-		pluginAPICalls: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_api_calls",
-			Help: "Total plugin API calls observed by this process.",
-		}),
-		pluginAPIErrors: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_api_errors",
-			Help: "Total failed plugin API calls observed by this process.",
-		}),
 	}
 
 	s.registry.MustRegister(
@@ -199,11 +168,6 @@ func New(snapshot func() Snapshot) *Server {
 		s.diskTotalBytes,
 		s.diskPercent,
 		s.cpuPercent,
-		s.pluginInstalled,
-		s.pluginActive,
-		s.pluginRestarts,
-		s.pluginAPICalls,
-		s.pluginAPIErrors,
 	)
 
 	return s
@@ -281,10 +245,4 @@ func (s *Server) refresh() {
 	s.diskUsedBytes.Set(snap.DiskUsedMB * 1024 * 1024)
 	s.diskTotalBytes.Set(snap.DiskTotalMB * 1024 * 1024)
 	s.diskPercent.Set(snap.DiskPercent)
-
-	s.pluginInstalled.Set(float64(snap.PluginRegistered))
-	s.pluginActive.Set(float64(snap.PluginActive))
-	s.pluginRestarts.Set(float64(snap.PluginRestarts))
-	s.pluginAPICalls.Set(float64(snap.PluginAPICalls))
-	s.pluginAPIErrors.Set(float64(snap.PluginAPIErrors))
 }

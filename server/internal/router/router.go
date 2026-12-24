@@ -8,7 +8,6 @@ import (
 	hInfra "GOSpeak/internal/handler/infra"
 	hRoom "GOSpeak/internal/handler/room"
 	"GOSpeak/internal/middleware"
-	"GOSpeak/internal/plugin"
 	announcementRoutes "GOSpeak/internal/router/routes/announcement"
 	auditRoutes "GOSpeak/internal/router/routes/audit"
 	authRoutes "GOSpeak/internal/router/routes/auth"
@@ -22,7 +21,6 @@ import (
 	muteRoutes "GOSpeak/internal/router/routes/mute"
 	oauthRoutes "GOSpeak/internal/router/routes/oauth"
 	permissionRoutes "GOSpeak/internal/router/routes/permission"
-	pluginRoutes "GOSpeak/internal/router/routes/plugin"
 	roleRoutes "GOSpeak/internal/router/routes/role"
 	roomRoutes "GOSpeak/internal/router/routes/room"
 	sfuConfigRoutes "GOSpeak/internal/router/routes/sfu_config"
@@ -76,9 +74,6 @@ type Handlers struct {
 	Audit        *hAccount.AuditHandler
 	Announcement *hChat.AnnouncementHandler
 	PushToken    *hAccount.PushTokenHandler
-	PageProxy    *plugin.PageProxy
-	BrowserProxy *plugin.BrowserProxy
-	Plugin       *hInfra.PluginHandler
 }
 
 func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
@@ -107,11 +102,7 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 		uploadDir = cfg.StorageLocalDir
 	}
 	r.GET("/uploads/*filepath", func(c *gin.Context) { serveUploads(c, uploadDir) })
-	spaFallback := serveSPA(r, cfg)
-	if h != nil && h.PageProxy != nil {
-		h.PageProxy.SetFallback(spaFallback)
-		h.PageProxy.Register(r)
-	}
+	serveSPA(r, cfg)
 
 	registerSwagger(r, cfg)
 
@@ -171,18 +162,6 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 		inviteJoinRoutes.RegisterDomainAdmin(protected.Group("/domain"), h.JoinRequest)
 	}
 	systemRoutes.RegisterProtected(protected.Group("/system"), h.Monitor, h.SystemUpdate)
-	if h.PageProxy != nil {
-		protected.GET("/plugin/pages/:plugin_id", h.PageProxy.Pages)
-	}
-	if h.BrowserProxy != nil {
-		protected.POST("/plugin/browser/call", h.BrowserProxy.Call)
-		protected.POST("/plugin/browser/refresh", h.BrowserProxy.Refresh)
-	}
-	if h.Plugin != nil {
-		pluginGroup := protected.Group("/plugin")
-		pluginGroup.Use(middleware.RequireRole("admin"))
-		pluginRoutes.RegisterProtected(pluginGroup, h.Plugin)
-	}
 
 	return r
 }

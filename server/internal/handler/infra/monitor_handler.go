@@ -22,19 +22,6 @@ import (
 	gpsignal "GOSpeak/internal/signal"
 )
 
-// PluginStats 是插件管理侧的统计快照；由组合根注入，避免 handler 依赖 plugin 包。
-type PluginStats struct {
-	Registered  int
-	Active      int
-	Restarts    uint64
-	APIRequests uint64
-	APIErrors   uint64
-}
-
-type PluginStatsProvider interface {
-	PluginStats() PluginStats
-}
-
 // InfraStats 抽象 DB/EventBus 统计来源，handler 不再直接依赖基础设施包。
 type InfraStats interface {
 	DBStats() sql.DBStats
@@ -48,16 +35,11 @@ type InfraStats interface {
 
 // MonitorHandler 服务监控 SSE 处理器
 type MonitorHandler struct {
-	startTime   time.Time
-	signalHub   *gpsignal.Hub
-	stats       InfraStats
-	dbPath      string
-	cpuSampler  *cpuSampler
-	pluginStats PluginStatsProvider
-}
-
-func (h *MonitorHandler) SetPluginStats(provider PluginStatsProvider) {
-	h.pluginStats = provider
+	startTime  time.Time
+	signalHub  *gpsignal.Hub
+	stats      InfraStats
+	dbPath     string
+	cpuSampler *cpuSampler
 }
 
 func NewMonitorHandler(signalHub *gpsignal.Hub, cfg *config.Config, stats InfraStats) *MonitorHandler {
@@ -170,12 +152,6 @@ type HealthSnapshot struct {
 
 	// Shared multi-instance backends
 	AuthStoreBackend string `json:"auth_store_backend"`
-
-	PluginRegistered int    `json:"plugin_registered"`
-	PluginActive     int    `json:"plugin_active"`
-	PluginRestarts   uint64 `json:"plugin_restarts"`
-	PluginAPICalls   uint64 `json:"plugin_api_calls"`
-	PluginAPIErrors  uint64 `json:"plugin_api_errors"`
 }
 
 // Collect 返回当前健康快照，供 SSE 与 Prometheus 适配器读取。
@@ -236,15 +212,6 @@ func (h *MonitorHandler) Collect() HealthSnapshot {
 		snap.EventBusDroppedPublish = h.stats.BusDroppedPublish()
 
 		snap.AuthStoreBackend = h.stats.AuthStoreBackend()
-	}
-
-	if h.pluginStats != nil {
-		ps := h.pluginStats.PluginStats()
-		snap.PluginRegistered = ps.Registered
-		snap.PluginActive = ps.Active
-		snap.PluginRestarts = ps.Restarts
-		snap.PluginAPICalls = ps.APIRequests
-		snap.PluginAPIErrors = ps.APIErrors
 	}
 
 	return snap

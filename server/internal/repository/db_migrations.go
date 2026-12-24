@@ -380,10 +380,6 @@ func migrationModels() []any {
 		&model.Announcement{},
 		&model.AnnouncementRead{},
 		&model.PushToken{},
-		&model.PluginRegistration{},
-		&model.PluginConfig{},
-		&model.PluginKV{},
-		&model.PluginRequestLog{},
 		&model.RoomReadCursor{},
 	}
 }
@@ -429,7 +425,7 @@ func autoMigrate() error {
 	if err := migrateConversationActivityIndex(getDB()); err != nil {
 		return err
 	}
-	return ensurePluginRequestLogUniqueIndex(getDB())
+	return nil
 }
 
 // migrateRoomReadCursorLastReadMessageID 回填存量游标行的 last_read_message_id。
@@ -443,18 +439,6 @@ func migrateRoomReadCursorLastReadMessageID(db *gorm.DB) error {
 	}
 	return db.Exec("UPDATE room_read_cursors SET last_read_message_id = last_read_message_uuid " +
 		"WHERE last_read_message_id IS NULL OR last_read_message_id = ''").Error
-}
-
-// ensurePluginRequestLogUniqueIndex 为存量库补齐 plugin_request_logs 的复合唯一索引。
-func ensurePluginRequestLogUniqueIndex(db *gorm.DB) error {
-	m := db.Migrator()
-	if !m.HasTable(&model.PluginRequestLog{}) {
-		return nil
-	}
-	if m.HasIndex(&model.PluginRequestLog{}, "idx_plugin_request_log_plugin_request") {
-		return nil
-	}
-	return db.Exec("CREATE UNIQUE INDEX idx_plugin_request_log_plugin_request ON plugin_request_logs (plugin_id, request_id)").Error
 }
 
 // legacyColumnDrop 描述一次幂等删列：目标表、列名，以及引用该列的前置索引。

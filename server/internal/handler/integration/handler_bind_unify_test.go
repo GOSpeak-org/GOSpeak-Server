@@ -3,7 +3,6 @@ package integration
 import (
 	haccount "GOSpeak/internal/handler/account"
 	hchat "GOSpeak/internal/handler/chat"
-	hinfra "GOSpeak/internal/handler/infra"
 	"GOSpeak/internal/handler/shared"
 	"io"
 	"net/http"
@@ -12,11 +11,8 @@ import (
 	"testing"
 
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/service/infra"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func postJSONBody(t *testing.T, route string, endpoint gin.HandlerFunc, body string) pkg.Response {
@@ -77,23 +73,6 @@ func TestAuthHandler_GetRefreshToken_AllowsEmptyBody(t *testing.T) {
 	}
 	if resp.Code != pkg.TOKEN_NOT_EXIST {
 		t.Fatalf("expected TOKEN_NOT_EXIST without refresh token, got code=%d msg=%q", resp.Code, resp.Msg)
-	}
-}
-
-func TestPluginHandler_Install_RejectsMalformedJSON(t *testing.T) {
-	// plugin 的 7 个入口同属 A 组；注入非 nil service 以越过 requireService 前置校验，
-	// 让畸形 JSON 在进入业务前被绑定层拒绝。
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	h := hinfra.NewPluginHandler(infra.NewPluginService(db, nil))
-	resp := postJSONBody(t, "/plugin/install", h.Install, "{not-json")
-	if resp.Code != pkg.INVALID_PARAMS {
-		t.Fatalf("expected INVALID_PARAMS, got code=%d msg=%q", resp.Code, resp.Msg)
-	}
-	if resp.Msg != shared.InvalidBodyMsg {
-		t.Fatalf("msg = %q, want %q", resp.Msg, shared.InvalidBodyMsg)
 	}
 }
 
