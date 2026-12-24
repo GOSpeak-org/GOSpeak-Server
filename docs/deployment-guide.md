@@ -211,20 +211,15 @@ curl -fsSL https://raw.githubusercontent.com/GOSpeak-org/GOSpeak-Server/release/
 
 详见 [docs/deploy/binary.md](../../docs/deploy/binary.md)。
 
-### 4.5 插件运行时（可选）
+### 4.5 插件（可选）
 
-插件（能力插件/页面插件）是**可选能力**，核心会议、聊天、域管理与它无关。运行插件需要：
+插件（能力插件/页面插件）是**可选能力**，核心会议、聊天、域管理与它无关。宿主统一管理默认 Node 运行时，官方镜像已内置：
 
-- Node.js 22+（可来自系统 PATH，或放在 `/app/plugins/runtime/bin/node`）
-- 插件运行层二进制 `/app/plugins/bin/gospeak.runtime`（官方容器镜像自带）
-
-两者缺任何一个时，**主服务照常启动**，只是插件能力被禁用：
-
-```
-level=ERROR component=plugin msg="plugin runtime unavailable (…); plugins disabled, main service continues. 插件能力已禁用：需要 Node.js 22+，且插件运行层二进制（容器镜像自带 /app/plugins/bin/gospeak.runtime）必须存在；准备好后重启服务。"
-```
-
-想看当前状态：管理员调用 `GET /api/v1/plugin/list`（或 `GET /api/v1/plugin/runtime/list`），响应里的 `runtime` 字段会给出 `ready / reason / hint`；`ready=false` 时按 `hint` 补齐运行时并重启即可。裸机单二进制部署请安装 Node.js 22+ 并保证 `/app/plugins` 可写；用官方镜像的容器部署无需额外操作。
+- 宿主统一默认 Node 路径为 `/opt/gospeak/runtimes/node/bin/node`（npm 在同目录），官方镜像已安装并软链到该路径；`runtime: node` 插件无需额外配置即可运行。裸机单二进制部署需把 Node 装到该路径，或在插件根（默认 `/app/plugins`，可用 `GOSPEAK_PLUGIN_ROOT` 覆盖）放置 `runtimes.yaml` 覆盖，例如 `node: /usr/local/bin/node`。清单与插件同卷持久化，重启不丢；不从 PATH 回退。
+- 插件在 `metadata.yaml` 声明 `runtime: node` 与 `command: ["node", "index.js"]`（`command[0]` 必须等于 `runtime`），宿主按统一路径解析解释器，不允许插件自带解释器。
+- 宿主向插件进程注入 `GOSPEAK_PLUGIN_CREDENTIAL` 与 `GOSPEAK_PLUGIN_STATE_DIR`，工作目录为插件目录。
+- 平台按 `runtime` 统一安装依赖：`node` 且有 `package-lock.json` 时 `npm ci`（优先清单 node 同目录的 npm），`python3` 且有 `requirements.txt` 时 `pip install`。HTTP 安装来源为 `.tar.gz`，git 来源保持 `git clone`。
+- 启用状态与安装来源持久化在 `_registrations.json`，服务重启后自动恢复启动已启用插件；单个插件失败只记录日志，主服务照常启动。
 
 ---
 

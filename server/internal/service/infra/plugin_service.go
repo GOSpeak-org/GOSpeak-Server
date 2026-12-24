@@ -2,14 +2,12 @@ package infra
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/plugin"
-	"GOSpeak/internal/plugin/gen"
 
 	"gorm.io/gorm"
 )
@@ -19,7 +17,7 @@ var _ PluginManagerLike = (*plugin.Manager)(nil)
 const pluginMaxSourceLength = 512
 
 // PluginManagerLike 是管理面对 PluginManager 生命周期与运行时能力的最小依赖。
-// 由组合根注入真实 Manager；首版未实现的能力可返回 PluginUnsupported。
+// 由组合根注入真实 Manager。
 type PluginManagerLike interface {
 	Install(ctx context.Context, opts plugin.InstallOptions) error
 	Upgrade(ctx context.Context, pluginID string) error
@@ -27,29 +25,6 @@ type PluginManagerLike interface {
 	Uninstall(ctx context.Context, pluginID string) error
 	Enable(ctx context.Context, pluginID string) error
 	Disable(ctx context.Context, pluginID string) error
-	RuntimeInstall(ctx context.Context, kind, version, mirror string) (installed bool, unsupported bool, err error)
-	RuntimeList(ctx context.Context, kind string) ([]*gen.RuntimeVersion, error)
-	RuntimeUse(ctx context.Context, kind, version string) (ok bool, unsupported bool, err error)
-}
-
-// PluginUnsupported 表示 Manager 尚未实现该能力（如 Python 运行时）；service 会把它
-// 转换成带 unsupported 标记的响应，供页面显示「未开放」而不是报错。
-var PluginUnsupported = errors.New("plugin capability not supported")
-
-type PluginRuntimeInstallResult struct {
-	Installed   bool `json:"installed"`
-	Unsupported bool `json:"unsupported"`
-}
-
-type PluginRuntimeUseResult struct {
-	OK          bool `json:"ok"`
-	Unsupported bool `json:"unsupported"`
-}
-
-type PluginRuntimeVersion struct {
-	Kind    string `json:"kind"`
-	Version string `json:"version"`
-	Active  bool   `json:"active"`
 }
 
 type PluginItem struct {
@@ -77,9 +52,6 @@ func NewPluginService(db *gorm.DB, manager PluginManagerLike) *PluginService {
 }
 
 func (s *PluginService) managerErr(err error) error {
-	if errors.Is(err, PluginUnsupported) {
-		return pkg.NewAppError(pkg.INVALID_PARAMS, "plugin capability is not supported")
-	}
 	if err == nil {
 		return nil
 	}
@@ -229,66 +201,4 @@ func (s *PluginService) List() ([]PluginItem, error) {
 		})
 	}
 	return items, nil
-}
-
-// RuntimeInstall 安装指定语言版本；Python 未开放时返回 unsupported=true（code=0）。
-func (s *PluginService) RuntimeInstall(ctx context.Context, kind, version, mirror string) (*PluginRuntimeInstallResult, error) {
-	if err := s.requireManager(); err != nil {
-		return nil, err
-	}
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	version = strings.TrimSpace(version)
-	if kind == "" || version == "" {
-		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "kind and version are required")
-	}
-	if kind != "node" && kind != "python" {
-		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "unsupported runtime kind")
-	}
-	installed, unsupported, err := s.manager.RuntimeInstall(ctx, kind, version, strings.TrimSpace(mirror))
-	if errors.Is(err, PluginUnsupported) || unsupported {
-		return &PluginRuntimeInstallResult{Unsupported: true}, nil
-	}
-	if err != nil {
-		return nil, s.managerErr(err)
-	}
-	return &PluginRuntimeInstallResult{Installed: installed}, nil
-}
-
-// RuntimeUse 切换当前激活版本；不支持的语言返回 unsupported=true（code=0）。
-func (s *PluginService) RuntimeUse(ctx context.Context, kind, version string) (*PluginRuntimeUseResult, error) {
-	if err := s.requireManager(); err != nil {
-		return nil, err
-	}
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	version = strings.TrimSpace(version)
-	if kind == "" || version == "" {
-		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "kind and version are required")
-	}
-	ok, unsupported, err := s.manager.RuntimeUse(ctx, kind, version)
-	if errors.Is(err, PluginUnsupported) || unsupported {
-		return &PluginRuntimeUseResult{Unsupported: true}, nil
-	}
-	if err != nil {
-		return nil, s.managerErr(err)
-	}
-	return &PluginRuntimeUseResult{OK: ok}, nil
-}
-
-// ListRuntimes 返回已安装版本；Manager 尚未就绪时返回空列表而不是报错。
-func (s *PluginService) ListRuntimes(ctx context.Context, kind string) ([]PluginRuntimeVersion, error) {
-	if err := s.requireManager(); err != nil {
-		return nil, err
-	}
-	versions, err := s.manager.RuntimeList(ctx, strings.ToLower(strings.TrimSpace(kind)))
-	if errors.Is(err, PluginUnsupported) {
-		return []PluginRuntimeVersion{}, nil
-	}
-	if err != nil {
-		return nil, s.managerErr(err)
-	}
-	out := make([]PluginRuntimeVersion, 0, len(versions))
-	for _, v := range versions {
-		out = append(out, PluginRuntimeVersion{Kind: v.GetKind(), Version: v.GetVersion(), Active: v.GetActive()})
-	}
-	return out, nil
 }

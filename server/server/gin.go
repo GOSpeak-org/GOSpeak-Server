@@ -373,11 +373,9 @@ func StartGin(env EnvEnum) error {
 	permH := hAccount.NewPermissionHandler(permSvc)
 	muteH := hChat.NewMuteHandler(muteSvc, userSvc, signalHub, auditSvc)
 	pushTokenH := hAccount.NewPushTokenHandler(pushTokenSvc)
-	pluginRoot := "/app/plugins"
-	if appEnv == "test" {
-		if override := os.Getenv("GOSPEAK_TEST_PLUGIN_ROOT"); override != "" {
-			pluginRoot = override
-		}
+	pluginRoot := os.Getenv("GOSPEAK_PLUGIN_ROOT")
+	if pluginRoot == "" {
+		pluginRoot = "/app/plugins"
 	}
 	pluginManager = plugin.NewManager(pluginRoot, func(_ context.Context, req *gen.RegisterRequest) (*gen.RegisterResponse, error) {
 		hookRegistry.Register(req.GetPluginId(), req.GetHookEndpoint(), req.GetHookTypes())
@@ -406,11 +404,6 @@ func StartGin(env EnvEnum) error {
 	gen.RegisterPluginAPIServiceServer(grpcServer, apiSvc)
 	pluginSvc := infra.NewPluginService(db, pluginManager)
 	pluginH := hInfra.NewPluginHandler(pluginSvc)
-	// 管理面据此提示「插件运行层未就绪、需要安装运行时」。
-	pluginH.SetRuntimeStatusProvider(func() hInfra.PluginRuntimeStatus {
-		status := pluginManager.RuntimeStatus()
-		return hInfra.PluginRuntimeStatus{Ready: status.Ready, Reason: status.Reason, Hint: status.Hint}
-	})
 
 	// 临时禁言到期扫描：ListActiveMutes 会清理过期记录并触发 onExpired（广播 + SFU 恢复）。
 	// 之前的到期清理依赖查询路径惰性触发，无定时任务时到期后订阅端会残留静音状态。
@@ -577,8 +570,7 @@ func StartGin(env EnvEnum) error {
 			logger.WithComponent("PluginAPI").Errorf("serve error: %v", err)
 		}
 	}()
-	// 插件运行层缺失不能拖垮主服务：Start 内部已降级为「插件禁用 + ERROR 日志」，
-	// 这里再兜底一次（任何返回错误都只记录，不 panic），保证裸机单二进制能起来。
+	// 插件管理器启动失败不阻断主服务：只记录错误并继续。
 	if err := pluginManager.Start(context.Background()); err != nil {
 		logger.WithComponent("plugin").Errorf("plugin runtime init failed: %v; plugins disabled, main service continues", err)
 	}

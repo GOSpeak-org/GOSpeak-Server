@@ -1277,402 +1277,6 @@ func (*HandleEventResponse) Descriptor() ([]byte, []int) {
 	return file_plugin_proto_rawDescGZIP(), []int{23}
 }
 
-type InstallRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Mirror        string                 `protobuf:"bytes,3,opt,name=mirror,proto3" json:"mirror,omitempty"`
-	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
-	RequestId     string                 `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InstallRequest) Reset() {
-	*x = InstallRequest{}
-	mi := &file_plugin_proto_msgTypes[24]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InstallRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InstallRequest) ProtoMessage() {}
-
-func (x *InstallRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[24]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InstallRequest.ProtoReflect.Descriptor instead.
-func (*InstallRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{24}
-}
-
-func (x *InstallRequest) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-func (x *InstallRequest) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *InstallRequest) GetMirror() string {
-	if x != nil {
-		return x.Mirror
-	}
-	return ""
-}
-
-func (x *InstallRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
-func (x *InstallRequest) GetRequestId() string {
-	if x != nil {
-		return x.RequestId
-	}
-	return ""
-}
-
-type InstallResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Installed     bool                   `protobuf:"varint,1,opt,name=installed,proto3" json:"installed,omitempty"`
-	Unsupported   bool                   `protobuf:"varint,2,opt,name=unsupported,proto3" json:"unsupported,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InstallResponse) Reset() {
-	*x = InstallResponse{}
-	mi := &file_plugin_proto_msgTypes[25]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InstallResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InstallResponse) ProtoMessage() {}
-
-func (x *InstallResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[25]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InstallResponse.ProtoReflect.Descriptor instead.
-func (*InstallResponse) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{25}
-}
-
-func (x *InstallResponse) GetInstalled() bool {
-	if x != nil {
-		return x.Installed
-	}
-	return false
-}
-
-func (x *InstallResponse) GetUnsupported() bool {
-	if x != nil {
-		return x.Unsupported
-	}
-	return false
-}
-
-type ListRuntimesRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListRuntimesRequest) Reset() {
-	*x = ListRuntimesRequest{}
-	mi := &file_plugin_proto_msgTypes[26]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListRuntimesRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListRuntimesRequest) ProtoMessage() {}
-
-func (x *ListRuntimesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[26]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListRuntimesRequest.ProtoReflect.Descriptor instead.
-func (*ListRuntimesRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{26}
-}
-
-func (x *ListRuntimesRequest) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-type RuntimeVersion struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Active        bool                   `protobuf:"varint,3,opt,name=active,proto3" json:"active,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RuntimeVersion) Reset() {
-	*x = RuntimeVersion{}
-	mi := &file_plugin_proto_msgTypes[27]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RuntimeVersion) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RuntimeVersion) ProtoMessage() {}
-
-func (x *RuntimeVersion) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[27]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RuntimeVersion.ProtoReflect.Descriptor instead.
-func (*RuntimeVersion) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{27}
-}
-
-func (x *RuntimeVersion) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-func (x *RuntimeVersion) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *RuntimeVersion) GetActive() bool {
-	if x != nil {
-		return x.Active
-	}
-	return false
-}
-
-type ListRuntimesResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Runtimes      []*RuntimeVersion      `protobuf:"bytes,1,rep,name=runtimes,proto3" json:"runtimes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListRuntimesResponse) Reset() {
-	*x = ListRuntimesResponse{}
-	mi := &file_plugin_proto_msgTypes[28]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListRuntimesResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListRuntimesResponse) ProtoMessage() {}
-
-func (x *ListRuntimesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[28]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListRuntimesResponse.ProtoReflect.Descriptor instead.
-func (*ListRuntimesResponse) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{28}
-}
-
-func (x *ListRuntimesResponse) GetRuntimes() []*RuntimeVersion {
-	if x != nil {
-		return x.Runtimes
-	}
-	return nil
-}
-
-type UseRuntimeRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
-	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
-	RequestId     string                 `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UseRuntimeRequest) Reset() {
-	*x = UseRuntimeRequest{}
-	mi := &file_plugin_proto_msgTypes[29]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UseRuntimeRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UseRuntimeRequest) ProtoMessage() {}
-
-func (x *UseRuntimeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[29]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UseRuntimeRequest.ProtoReflect.Descriptor instead.
-func (*UseRuntimeRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{29}
-}
-
-func (x *UseRuntimeRequest) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-func (x *UseRuntimeRequest) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *UseRuntimeRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
-func (x *UseRuntimeRequest) GetRequestId() string {
-	if x != nil {
-		return x.RequestId
-	}
-	return ""
-}
-
-type UseRuntimeResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
-	Unsupported   bool                   `protobuf:"varint,2,opt,name=unsupported,proto3" json:"unsupported,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UseRuntimeResponse) Reset() {
-	*x = UseRuntimeResponse{}
-	mi := &file_plugin_proto_msgTypes[30]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UseRuntimeResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UseRuntimeResponse) ProtoMessage() {}
-
-func (x *UseRuntimeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[30]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UseRuntimeResponse.ProtoReflect.Descriptor instead.
-func (*UseRuntimeResponse) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{30}
-}
-
-func (x *UseRuntimeResponse) GetOk() bool {
-	if x != nil {
-		return x.Ok
-	}
-	return false
-}
-
-func (x *UseRuntimeResponse) GetUnsupported() bool {
-	if x != nil {
-		return x.Unsupported
-	}
-	return false
-}
-
 var File_plugin_proto protoreflect.FileDescriptor
 
 const file_plugin_proto_rawDesc = "" +
@@ -1763,34 +1367,7 @@ const file_plugin_proto_rawDesc = "" +
 	"\fpayload_json\x18\x03 \x01(\tR\vpayloadJson\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x04 \x01(\tR\trequestId\"\x15\n" +
-	"\x13HandleEventResponse\"\x8d\x01\n" +
-	"\x0eInstallRequest\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
-	"\x06mirror\x18\x03 \x01(\tR\x06mirror\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x1d\n" +
-	"\n" +
-	"request_id\x18\x05 \x01(\tR\trequestId\"Q\n" +
-	"\x0fInstallResponse\x12\x1c\n" +
-	"\tinstalled\x18\x01 \x01(\bR\tinstalled\x12 \n" +
-	"\vunsupported\x18\x02 \x01(\bR\vunsupported\")\n" +
-	"\x13ListRuntimesRequest\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\"V\n" +
-	"\x0eRuntimeVersion\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
-	"\x06active\x18\x03 \x01(\bR\x06active\"U\n" +
-	"\x14ListRuntimesResponse\x12=\n" +
-	"\bruntimes\x18\x01 \x03(\v2!.gospeak.plugin.v1.RuntimeVersionR\bruntimes\"x\n" +
-	"\x11UseRuntimeRequest\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1d\n" +
-	"\n" +
-	"request_id\x18\x04 \x01(\tR\trequestId\"F\n" +
-	"\x12UseRuntimeResponse\x12\x0e\n" +
-	"\x02ok\x18\x01 \x01(\bR\x02ok\x12 \n" +
-	"\vunsupported\x18\x02 \x01(\bR\vunsupported2\xc2\x01\n" +
+	"\x13HandleEventResponse2\xc2\x01\n" +
 	"\x13RegistrationService\x12S\n" +
 	"\bRegister\x12\".gospeak.plugin.v1.RegisterRequest\x1a#.gospeak.plugin.v1.RegisterResponse\x12V\n" +
 	"\tHeartbeat\x12#.gospeak.plugin.v1.HeartbeatRequest\x1a$.gospeak.plugin.v1.HeartbeatResponse2\xc0\x05\n" +
@@ -1805,11 +1382,7 @@ const file_plugin_proto_rawDesc = "" +
 	"\x06KVLoad\x12 .gospeak.plugin.v1.KVLoadRequest\x1a!.gospeak.plugin.v1.KVLoadResponse\x12\\\n" +
 	"\vReportError\x12%.gospeak.plugin.v1.ReportErrorRequest\x1a&.gospeak.plugin.v1.ReportErrorResponse2q\n" +
 	"\x11PluginHookService\x12\\\n" +
-	"\vHandleEvent\x12%.gospeak.plugin.v1.HandleEventRequest\x1a&.gospeak.plugin.v1.HandleEventResponse2\x8f\x02\n" +
-	"\x0eRuntimeService\x12P\n" +
-	"\aInstall\x12!.gospeak.plugin.v1.InstallRequest\x1a\".gospeak.plugin.v1.InstallResponse\x12W\n" +
-	"\x04List\x12&.gospeak.plugin.v1.ListRuntimesRequest\x1a'.gospeak.plugin.v1.ListRuntimesResponse\x12R\n" +
-	"\x03Use\x12$.gospeak.plugin.v1.UseRuntimeRequest\x1a%.gospeak.plugin.v1.UseRuntimeResponseB\x1dZ\x1bGOSpeak/internal/plugin/genb\x06proto3"
+	"\vHandleEvent\x12%.gospeak.plugin.v1.HandleEventRequest\x1a&.gospeak.plugin.v1.HandleEventResponseB\x1dZ\x1bGOSpeak/internal/plugin/genb\x06proto3"
 
 var (
 	file_plugin_proto_rawDescOnce sync.Once
@@ -1823,77 +1396,63 @@ func file_plugin_proto_rawDescGZIP() []byte {
 	return file_plugin_proto_rawDescData
 }
 
-var file_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_plugin_proto_goTypes = []any{
-	(*RegisterRequest)(nil),      // 0: gospeak.plugin.v1.RegisterRequest
-	(*Page)(nil),                 // 1: gospeak.plugin.v1.Page
-	(*RegisterResponse)(nil),     // 2: gospeak.plugin.v1.RegisterResponse
-	(*HeartbeatRequest)(nil),     // 3: gospeak.plugin.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),    // 4: gospeak.plugin.v1.HeartbeatResponse
-	(*GetUserRequest)(nil),       // 5: gospeak.plugin.v1.GetUserRequest
-	(*GetUserResponse)(nil),      // 6: gospeak.plugin.v1.GetUserResponse
-	(*ListRoomsRequest)(nil),     // 7: gospeak.plugin.v1.ListRoomsRequest
-	(*Room)(nil),                 // 8: gospeak.plugin.v1.Room
-	(*ListRoomsResponse)(nil),    // 9: gospeak.plugin.v1.ListRoomsResponse
-	(*MuteUserRequest)(nil),      // 10: gospeak.plugin.v1.MuteUserRequest
-	(*MuteUserResponse)(nil),     // 11: gospeak.plugin.v1.MuteUserResponse
-	(*CreateRoomRequest)(nil),    // 12: gospeak.plugin.v1.CreateRoomRequest
-	(*CreateRoomResponse)(nil),   // 13: gospeak.plugin.v1.CreateRoomResponse
-	(*GetConfigRequest)(nil),     // 14: gospeak.plugin.v1.GetConfigRequest
-	(*GetConfigResponse)(nil),    // 15: gospeak.plugin.v1.GetConfigResponse
-	(*KVSaveRequest)(nil),        // 16: gospeak.plugin.v1.KVSaveRequest
-	(*KVSaveResponse)(nil),       // 17: gospeak.plugin.v1.KVSaveResponse
-	(*KVLoadRequest)(nil),        // 18: gospeak.plugin.v1.KVLoadRequest
-	(*KVLoadResponse)(nil),       // 19: gospeak.plugin.v1.KVLoadResponse
-	(*ReportErrorRequest)(nil),   // 20: gospeak.plugin.v1.ReportErrorRequest
-	(*ReportErrorResponse)(nil),  // 21: gospeak.plugin.v1.ReportErrorResponse
-	(*HandleEventRequest)(nil),   // 22: gospeak.plugin.v1.HandleEventRequest
-	(*HandleEventResponse)(nil),  // 23: gospeak.plugin.v1.HandleEventResponse
-	(*InstallRequest)(nil),       // 24: gospeak.plugin.v1.InstallRequest
-	(*InstallResponse)(nil),      // 25: gospeak.plugin.v1.InstallResponse
-	(*ListRuntimesRequest)(nil),  // 26: gospeak.plugin.v1.ListRuntimesRequest
-	(*RuntimeVersion)(nil),       // 27: gospeak.plugin.v1.RuntimeVersion
-	(*ListRuntimesResponse)(nil), // 28: gospeak.plugin.v1.ListRuntimesResponse
-	(*UseRuntimeRequest)(nil),    // 29: gospeak.plugin.v1.UseRuntimeRequest
-	(*UseRuntimeResponse)(nil),   // 30: gospeak.plugin.v1.UseRuntimeResponse
+	(*RegisterRequest)(nil),     // 0: gospeak.plugin.v1.RegisterRequest
+	(*Page)(nil),                // 1: gospeak.plugin.v1.Page
+	(*RegisterResponse)(nil),    // 2: gospeak.plugin.v1.RegisterResponse
+	(*HeartbeatRequest)(nil),    // 3: gospeak.plugin.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),   // 4: gospeak.plugin.v1.HeartbeatResponse
+	(*GetUserRequest)(nil),      // 5: gospeak.plugin.v1.GetUserRequest
+	(*GetUserResponse)(nil),     // 6: gospeak.plugin.v1.GetUserResponse
+	(*ListRoomsRequest)(nil),    // 7: gospeak.plugin.v1.ListRoomsRequest
+	(*Room)(nil),                // 8: gospeak.plugin.v1.Room
+	(*ListRoomsResponse)(nil),   // 9: gospeak.plugin.v1.ListRoomsResponse
+	(*MuteUserRequest)(nil),     // 10: gospeak.plugin.v1.MuteUserRequest
+	(*MuteUserResponse)(nil),    // 11: gospeak.plugin.v1.MuteUserResponse
+	(*CreateRoomRequest)(nil),   // 12: gospeak.plugin.v1.CreateRoomRequest
+	(*CreateRoomResponse)(nil),  // 13: gospeak.plugin.v1.CreateRoomResponse
+	(*GetConfigRequest)(nil),    // 14: gospeak.plugin.v1.GetConfigRequest
+	(*GetConfigResponse)(nil),   // 15: gospeak.plugin.v1.GetConfigResponse
+	(*KVSaveRequest)(nil),       // 16: gospeak.plugin.v1.KVSaveRequest
+	(*KVSaveResponse)(nil),      // 17: gospeak.plugin.v1.KVSaveResponse
+	(*KVLoadRequest)(nil),       // 18: gospeak.plugin.v1.KVLoadRequest
+	(*KVLoadResponse)(nil),      // 19: gospeak.plugin.v1.KVLoadResponse
+	(*ReportErrorRequest)(nil),  // 20: gospeak.plugin.v1.ReportErrorRequest
+	(*ReportErrorResponse)(nil), // 21: gospeak.plugin.v1.ReportErrorResponse
+	(*HandleEventRequest)(nil),  // 22: gospeak.plugin.v1.HandleEventRequest
+	(*HandleEventResponse)(nil), // 23: gospeak.plugin.v1.HandleEventResponse
 }
 var file_plugin_proto_depIdxs = []int32{
 	1,  // 0: gospeak.plugin.v1.RegisterRequest.pages:type_name -> gospeak.plugin.v1.Page
 	8,  // 1: gospeak.plugin.v1.ListRoomsResponse.rooms:type_name -> gospeak.plugin.v1.Room
-	27, // 2: gospeak.plugin.v1.ListRuntimesResponse.runtimes:type_name -> gospeak.plugin.v1.RuntimeVersion
-	0,  // 3: gospeak.plugin.v1.RegistrationService.Register:input_type -> gospeak.plugin.v1.RegisterRequest
-	3,  // 4: gospeak.plugin.v1.RegistrationService.Heartbeat:input_type -> gospeak.plugin.v1.HeartbeatRequest
-	5,  // 5: gospeak.plugin.v1.PluginAPIService.GetUser:input_type -> gospeak.plugin.v1.GetUserRequest
-	7,  // 6: gospeak.plugin.v1.PluginAPIService.ListRooms:input_type -> gospeak.plugin.v1.ListRoomsRequest
-	10, // 7: gospeak.plugin.v1.PluginAPIService.MuteUser:input_type -> gospeak.plugin.v1.MuteUserRequest
-	12, // 8: gospeak.plugin.v1.PluginAPIService.CreateRoom:input_type -> gospeak.plugin.v1.CreateRoomRequest
-	14, // 9: gospeak.plugin.v1.PluginAPIService.GetConfig:input_type -> gospeak.plugin.v1.GetConfigRequest
-	16, // 10: gospeak.plugin.v1.PluginAPIService.KVSave:input_type -> gospeak.plugin.v1.KVSaveRequest
-	18, // 11: gospeak.plugin.v1.PluginAPIService.KVLoad:input_type -> gospeak.plugin.v1.KVLoadRequest
-	20, // 12: gospeak.plugin.v1.PluginAPIService.ReportError:input_type -> gospeak.plugin.v1.ReportErrorRequest
-	22, // 13: gospeak.plugin.v1.PluginHookService.HandleEvent:input_type -> gospeak.plugin.v1.HandleEventRequest
-	24, // 14: gospeak.plugin.v1.RuntimeService.Install:input_type -> gospeak.plugin.v1.InstallRequest
-	26, // 15: gospeak.plugin.v1.RuntimeService.List:input_type -> gospeak.plugin.v1.ListRuntimesRequest
-	29, // 16: gospeak.plugin.v1.RuntimeService.Use:input_type -> gospeak.plugin.v1.UseRuntimeRequest
-	2,  // 17: gospeak.plugin.v1.RegistrationService.Register:output_type -> gospeak.plugin.v1.RegisterResponse
-	4,  // 18: gospeak.plugin.v1.RegistrationService.Heartbeat:output_type -> gospeak.plugin.v1.HeartbeatResponse
-	6,  // 19: gospeak.plugin.v1.PluginAPIService.GetUser:output_type -> gospeak.plugin.v1.GetUserResponse
-	9,  // 20: gospeak.plugin.v1.PluginAPIService.ListRooms:output_type -> gospeak.plugin.v1.ListRoomsResponse
-	11, // 21: gospeak.plugin.v1.PluginAPIService.MuteUser:output_type -> gospeak.plugin.v1.MuteUserResponse
-	13, // 22: gospeak.plugin.v1.PluginAPIService.CreateRoom:output_type -> gospeak.plugin.v1.CreateRoomResponse
-	15, // 23: gospeak.plugin.v1.PluginAPIService.GetConfig:output_type -> gospeak.plugin.v1.GetConfigResponse
-	17, // 24: gospeak.plugin.v1.PluginAPIService.KVSave:output_type -> gospeak.plugin.v1.KVSaveResponse
-	19, // 25: gospeak.plugin.v1.PluginAPIService.KVLoad:output_type -> gospeak.plugin.v1.KVLoadResponse
-	21, // 26: gospeak.plugin.v1.PluginAPIService.ReportError:output_type -> gospeak.plugin.v1.ReportErrorResponse
-	23, // 27: gospeak.plugin.v1.PluginHookService.HandleEvent:output_type -> gospeak.plugin.v1.HandleEventResponse
-	25, // 28: gospeak.plugin.v1.RuntimeService.Install:output_type -> gospeak.plugin.v1.InstallResponse
-	28, // 29: gospeak.plugin.v1.RuntimeService.List:output_type -> gospeak.plugin.v1.ListRuntimesResponse
-	30, // 30: gospeak.plugin.v1.RuntimeService.Use:output_type -> gospeak.plugin.v1.UseRuntimeResponse
-	17, // [17:31] is the sub-list for method output_type
-	3,  // [3:17] is the sub-list for method input_type
-	3,  // [3:3] is the sub-list for extension type_name
-	3,  // [3:3] is the sub-list for extension extendee
-	0,  // [0:3] is the sub-list for field type_name
+	0,  // 2: gospeak.plugin.v1.RegistrationService.Register:input_type -> gospeak.plugin.v1.RegisterRequest
+	3,  // 3: gospeak.plugin.v1.RegistrationService.Heartbeat:input_type -> gospeak.plugin.v1.HeartbeatRequest
+	5,  // 4: gospeak.plugin.v1.PluginAPIService.GetUser:input_type -> gospeak.plugin.v1.GetUserRequest
+	7,  // 5: gospeak.plugin.v1.PluginAPIService.ListRooms:input_type -> gospeak.plugin.v1.ListRoomsRequest
+	10, // 6: gospeak.plugin.v1.PluginAPIService.MuteUser:input_type -> gospeak.plugin.v1.MuteUserRequest
+	12, // 7: gospeak.plugin.v1.PluginAPIService.CreateRoom:input_type -> gospeak.plugin.v1.CreateRoomRequest
+	14, // 8: gospeak.plugin.v1.PluginAPIService.GetConfig:input_type -> gospeak.plugin.v1.GetConfigRequest
+	16, // 9: gospeak.plugin.v1.PluginAPIService.KVSave:input_type -> gospeak.plugin.v1.KVSaveRequest
+	18, // 10: gospeak.plugin.v1.PluginAPIService.KVLoad:input_type -> gospeak.plugin.v1.KVLoadRequest
+	20, // 11: gospeak.plugin.v1.PluginAPIService.ReportError:input_type -> gospeak.plugin.v1.ReportErrorRequest
+	22, // 12: gospeak.plugin.v1.PluginHookService.HandleEvent:input_type -> gospeak.plugin.v1.HandleEventRequest
+	2,  // 13: gospeak.plugin.v1.RegistrationService.Register:output_type -> gospeak.plugin.v1.RegisterResponse
+	4,  // 14: gospeak.plugin.v1.RegistrationService.Heartbeat:output_type -> gospeak.plugin.v1.HeartbeatResponse
+	6,  // 15: gospeak.plugin.v1.PluginAPIService.GetUser:output_type -> gospeak.plugin.v1.GetUserResponse
+	9,  // 16: gospeak.plugin.v1.PluginAPIService.ListRooms:output_type -> gospeak.plugin.v1.ListRoomsResponse
+	11, // 17: gospeak.plugin.v1.PluginAPIService.MuteUser:output_type -> gospeak.plugin.v1.MuteUserResponse
+	13, // 18: gospeak.plugin.v1.PluginAPIService.CreateRoom:output_type -> gospeak.plugin.v1.CreateRoomResponse
+	15, // 19: gospeak.plugin.v1.PluginAPIService.GetConfig:output_type -> gospeak.plugin.v1.GetConfigResponse
+	17, // 20: gospeak.plugin.v1.PluginAPIService.KVSave:output_type -> gospeak.plugin.v1.KVSaveResponse
+	19, // 21: gospeak.plugin.v1.PluginAPIService.KVLoad:output_type -> gospeak.plugin.v1.KVLoadResponse
+	21, // 22: gospeak.plugin.v1.PluginAPIService.ReportError:output_type -> gospeak.plugin.v1.ReportErrorResponse
+	23, // 23: gospeak.plugin.v1.PluginHookService.HandleEvent:output_type -> gospeak.plugin.v1.HandleEventResponse
+	13, // [13:24] is the sub-list for method output_type
+	2,  // [2:13] is the sub-list for method input_type
+	2,  // [2:2] is the sub-list for extension type_name
+	2,  // [2:2] is the sub-list for extension extendee
+	0,  // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_plugin_proto_init() }
@@ -1907,9 +1466,9 @@ func file_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_plugin_proto_rawDesc), len(file_plugin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   31,
+			NumMessages:   24,
 			NumExtensions: 0,
-			NumServices:   4,
+			NumServices:   3,
 		},
 		GoTypes:           file_plugin_proto_goTypes,
 		DependencyIndexes: file_plugin_proto_depIdxs,

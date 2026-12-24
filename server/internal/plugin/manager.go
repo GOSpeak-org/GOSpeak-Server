@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"sort"
 	"sync"
 	"time"
 
@@ -21,9 +20,6 @@ import (
 )
 
 const (
-	// runtimeHint 是插件运行层不可用时的可操作提示（日志与 /plugin/list 共用）。
-	// 运行层缺失只降级、不阻断启动：自托管的单二进制部署常常没有 /app/plugins。
-	runtimeHint        = "插件能力已禁用：需要 Node.js 22+，且插件运行层二进制（容器镜像自带 /app/plugins/bin/gospeak.runtime）必须存在；准备好后重启服务。"
 	credentialEnvName  = "GOSPEAK_PLUGIN_CREDENTIAL"
 	stateEnvName       = "GOSPEAK_PLUGIN_STATE_DIR"
 	defaultHeartbeat   = 30 * time.Second
@@ -66,8 +62,6 @@ type managerDeps struct {
 	runtimeBinary func() string
 	command       func(name string, args ...string) managerCmd
 	dial          func(endpoint string) (gen.RegistrationServiceClient, func() error, error)
-	runtimeDial   func(endpoint string) (gen.RuntimeServiceClient, func() error, error)
-	runtimeStart  func(ctx context.Context, binary, root string) (string, func() error, error)
 }
 
 type pluginInstance struct {
@@ -78,7 +72,6 @@ type pluginInstance struct {
 	client    gen.RegistrationServiceClient
 	closeConn func() error
 	server    *grpc.Server
-	listener  net.Listener
 	cmd       managerCmd
 	cancel    context.CancelFunc
 	status    instanceStatus
@@ -153,11 +146,8 @@ type Manager struct {
 	lastInstall       map[string]InstallOptions
 	cancel            context.CancelFunc
 	confirmer         PageConfirmer
-	runtime           *runtimeClient
-	runtimeCancel     context.CancelFunc
-	noRuntime         bool
-	runtimeIssue      string
 	registrationStore RegistrationStore
+	runtimes          map[string]string
 	stats             statsCounters
 }
 
@@ -179,12 +169,14 @@ func NewManager(rootDir string, register RegisterFunc) *Manager {
 		heartbeatTimeout:  5 * time.Second,
 		shutdownTimeout:   defaultStopTimeout,
 	}
-	m.deps.runtimeBinary = func() string { return filepath.Join(m.binDir(), "gospeak.runtime") }
 	m.deps.command = func(name string, args ...string) managerCmd { return &execCmd{cmd: exec.Command(name, args...)} }
 	m.deps.dial = dialRegistration
-	m.deps.runtimeDial = dialRuntime
-	m.deps.runtimeStart = startRuntimeProcess
 	m.loadRegistrations()
+	table, err := loadRuntimeManifest(runtimeManifestPath(m.rootDir))
+	if err != nil {
+		logger.WithComponent("plugin").Errorf("load runtime manifest: %v", err)
+	}
+	m.runtimes = table
 	return m
 }
 
@@ -260,21 +252,26 @@ func (m *Manager) loadRegistrations() {
 	if err != nil {
 		return
 	}
-	entries, err := parseRegistrationState(data)
+	state, err := parseRegistrationState(data)
 	if err != nil {
 		logger.WithComponent("plugin").Warnf("load registrations: %v", err)
 		return
 	}
-	for id, enabled := range entries {
-		m.registrations[id] = enabled
+	for id, entry := range state.Plugins {
+		m.registrations[id] = entry.Enabled
+		m.lastInstall[id] = entry.Install
 	}
 }
 
 func (m *Manager) saveRegistrationsLocked() error {
+	state := registrationState{Plugins: make(map[string]persistedPluginState, len(m.registrations))}
+	for id, enabled := range m.registrations {
+		state.Plugins[id] = persistedPluginState{Enabled: enabled, Install: m.lastInstall[id]}
+	}
 	if err := os.MkdirAll(filepath.Dir(m.registrationPath()), 0o755); err != nil {
 		return err
 	}
-	data, err := marshalRegistrationState(m.registrations)
+	data, err := marshalRegistrationState(state)
 	if err != nil {
 		return err
 	}
@@ -297,119 +294,45 @@ func (m *Manager) stoppedAt() time.Time {
 	return m.stopTime
 }
 
-// RuntimeStatus 是插件运行层状态快照，供管理接口提示管理员准备运行时。
-// Reason/Hint 只含固定文案与路径，不含凭据。
-type RuntimeStatus struct {
-	Ready  bool   `json:"ready"`
-	Reason string `json:"reason,omitempty"`
-	Hint   string `json:"hint,omitempty"`
-}
-
-// RuntimeStatus 返回当前运行层状态；未就绪时 Reason 说明原因。
-func (m *Manager) RuntimeStatus() RuntimeStatus {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	status := RuntimeStatus{Ready: m.started && !m.noRuntime}
-	if !status.Ready {
-		status.Reason = m.runtimeIssue
-		status.Hint = runtimeHint
-	}
-	return status
-}
-
-// Start 启动插件运行层。
-//
-// 运行层不可用（未装 Node / 缺 runtime 二进制 / 握手失败）一律降级：记录 ERROR 并
-// 禁用插件能力，主服务照常启动。历史上这里 panic，导致裸机跑单二进制时因为缺少
-// /app/plugins 直接崩溃；容器部署（镜像自带运行层）行为不变。
+// Start 标记管理器就绪并按持久化状态恢复启动已启用插件；单个插件失败只记日志，不阻断其他插件。
 func (m *Manager) Start(ctx context.Context) error {
-	if _, _, ok := resolveNode(m.rootDir); !ok {
-		m.degradeRuntime("node runtime not found")
-		return nil
-	}
-	binary := m.deps.runtimeBinary()
-	if _, err := os.Stat(binary); err != nil {
-		m.degradeRuntime("plugin runtime binary not found: " + binary)
-		return nil
-	}
-	if err := m.startRuntime(ctx, binary); err != nil {
-		m.stopFailedRuntime(m.shutdownTimeout)
-		m.degradeRuntime("plugin runtime handshake failed: " + sanitizeRuntimeError(err))
-		return nil
-	}
 	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return nil
+	}
 	m.started = true
-	m.noRuntime = false
-	m.runtimeIssue = ""
+	type pendingLaunch struct {
+		md   PluginMetadata
+		dir  string
+		opts InstallOptions
+	}
+	var pending []pendingLaunch
+	for id, enabled := range m.registrations {
+		if !enabled {
+			continue
+		}
+		dir := m.pluginDir(id)
+		raw, err := os.ReadFile(filepath.Join(dir, "metadata.yaml"))
+		if err != nil {
+			logger.WithComponent("plugin:"+id).Warnf("restore plugin skipped: %v", err)
+			continue
+		}
+		md, err := parseMetadata(raw)
+		if err != nil {
+			logger.WithComponent("plugin:"+id).Warnf("restore plugin skipped: %v", err)
+			continue
+		}
+		pending = append(pending, pendingLaunch{md: md, dir: dir, opts: m.lastInstall[id]})
+	}
 	m.mu.Unlock()
-	logger.WithComponent("plugin").Info("plugin runtime ready")
-	return nil
-}
-
-// degradeRuntime 标记运行层不可用并记录可操作的 ERROR；插件能力随之为空操作。
-func (m *Manager) degradeRuntime(reason string) {
-	m.mu.Lock()
-	m.started = false
-	m.noRuntime = true
-	m.runtimeIssue = reason
-	m.mu.Unlock()
-	logger.WithComponent("plugin").Errorf("plugin runtime unavailable (%s); plugins disabled, main service continues. %s", reason, runtimeHint)
-}
-
-// stopFailedRuntime 清理握手失败时残留的连接与子进程，避免留下孤儿 runtime。
-func (m *Manager) stopFailedRuntime(timeout time.Duration) {
-	m.mu.Lock()
-	rt := m.runtime
-	m.runtime = nil
-	m.runtimeCancel = nil
-	m.mu.Unlock()
-	if rt != nil {
-		rt.stop(timeout)
+	sort.Slice(pending, func(i, j int) bool { return pending[i].md.PluginID < pending[j].md.PluginID })
+	for _, item := range pending {
+		if err := m.launch(ctx, item.md, item.dir, item.opts.Source); err != nil {
+			logger.WithComponent("plugin:"+item.md.PluginID).Warnf("restore plugin failed: %v", err)
+		}
 	}
-}
-
-// sanitizeRuntimeError 生成可进日志/管理接口的错误摘要：单行、截断，且不包含
-// 子进程输出与环境变量，避免把插件凭据（GOSPEAK_PLUGIN_CREDENTIAL）带出去。
-func sanitizeRuntimeError(err error) string {
-	if err == nil {
-		return ""
-	}
-	msg := strings.TrimSpace(err.Error())
-	if i := strings.IndexAny(msg, "\r\n"); i >= 0 {
-		msg = strings.TrimSpace(msg[:i])
-	}
-	const maxRunes = 160
-	if runes := []rune(msg); len(runes) > maxRunes {
-		msg = string(runes[:maxRunes]) + "…"
-	}
-	return msg
-}
-
-func (m *Manager) startRuntime(ctx context.Context, binary string) error {
-	addr, stopFn, err := m.deps.runtimeStart(ctx, binary, m.rootDir)
-	if err != nil {
-		return fmt.Errorf("start runtime: %w", err)
-	}
-	client, closeFn, err := m.deps.runtimeDial(addr)
-	if err != nil {
-		_ = stopFn()
-		return err
-	}
-	rt := newRuntimeClient(m)
-	rt.mu.Lock()
-	rt.client = client
-	rt.closeFn = closeFn
-	rt.stopProcess = stopFn
-	rt.mu.Unlock()
-	m.mu.Lock()
-	m.runtime = rt
-	m.runtimeCancel = func() {}
-	m.mu.Unlock()
-	if err := rt.verifyNode(ctx); err != nil {
-		_ = closeFn()
-		_ = stopFn()
-		return err
-	}
+	logger.WithComponent("plugin").Info("plugin manager ready")
 	return nil
 }
 
@@ -417,10 +340,10 @@ func (m *Manager) confirmPage(pluginID string, page *gen.Page) error {
 	if page == nil {
 		return errors.New("page is nil")
 	}
-	if m.confirmer != nil {
-		return m.confirmer.Confirm(pluginID, page.GetMode(), page.GetRoutePath(), page.GetEntryUrl())
+	if m.confirmer == nil {
+		return errors.New("page confirmer is not configured")
 	}
-	return defaultConfirmPage(pluginID, page.GetMode(), page.GetRoutePath(), page.GetEntryUrl())
+	return m.confirmer.Confirm(pluginID, page.GetMode(), page.GetRoutePath(), page.GetEntryUrl())
 }
 
 func (m *Manager) Stop(ctx context.Context) error {
@@ -435,8 +358,6 @@ func (m *Manager) Stop(ctx context.Context) error {
 		instances = append(instances, inst)
 	}
 	cancel := m.cancel
-	runtimeCancel := m.runtimeCancel
-	runtime := m.runtime
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -448,14 +369,8 @@ func (m *Manager) Stop(ctx context.Context) error {
 		}
 	}
 	m.mu.Unlock()
-	if runtimeCancel != nil {
-		runtimeCancel()
-	}
 	for _, inst := range instances {
 		m.stopInstance(ctx, inst)
-	}
-	if runtime != nil {
-		runtime.stop(m.shutdownTimeout)
 	}
 	if m.register != nil && len(instances) == 0 {
 		logger.WithComponent("plugin").Debug("no plugin instances to unregister")
@@ -567,60 +482,5 @@ func (m *Manager) monitor(ctx context.Context, inst *pluginInstance, regSrv *reg
 			case <-timer.C:
 			}
 		}
-	}
-}
-
-func (m *Manager) RuntimeCredentialEnv(pluginID string) string {
-	if err := validatePluginID(pluginID); err != nil {
-		return ""
-	}
-	return credentialEnvName + "=" + filepath.Join(m.credDir(), pluginID)
-}
-
-var _ = gen.RegisterRuntimeServiceServer
-
-func dialRuntime(endpoint string) (gen.RuntimeServiceClient, func() error, error) {
-	conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return nil, nil, err
-	}
-	return gen.NewRuntimeServiceClient(conn), conn.Close, nil
-}
-func startRuntimeProcess(ctx context.Context, binary, root string) (string, func() error, error) {
-	cmd := exec.Command(binary, "-root", root, "-addr", "127.0.0.1:0")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", nil, err
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		return "", nil, err
-	}
-	stop := func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return cmd.Process.Kill()
-	}
-	addrCh := make(chan string, 1)
-	go func() {
-		buf := make([]byte, 256)
-		n, _ := stdout.Read(buf)
-		addrCh <- strings.TrimSpace(string(buf[:n]))
-	}()
-	select {
-	case addr := <-addrCh:
-		if _, _, err := net.SplitHostPort(addr); err != nil {
-			_ = stop()
-			// 不回显子进程输出：它可能包含运行时打印的敏感信息。
-			return "", nil, errors.New("runtime did not report a valid listen address")
-		}
-		return addr, stop, nil
-	case <-ctx.Done():
-		_ = stop()
-		return "", nil, ctx.Err()
-	case <-time.After(10 * time.Second):
-		_ = stop()
-		return "", nil, errors.New("runtime handshake timeout")
 	}
 }

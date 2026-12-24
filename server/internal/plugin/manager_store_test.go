@@ -8,8 +8,8 @@ import (
 	"GOSpeak/internal/plugin/gen"
 	"GOSpeak/internal/repository"
 
-	"github.com/stretchr/testify/require"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -51,7 +51,7 @@ func TestManagerCallsRegistrationStore(t *testing.T) {
 	require.NoError(t, m.Start(context.Background()))
 	defer func() { _ = m.Stop(context.Background()) }()
 
-	require.NoError(t, m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
+	require.NoError(t, m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
 	require.NotEmpty(t, store.upserted)
 	require.Equal(t, "com.example.store", store.upserted[0].PluginID)
 	require.Equal(t, "market", store.upserted[0].Source)
@@ -79,7 +79,7 @@ func TestManagerInstallWritesSQLiteRegistration(t *testing.T) {
 	require.NoError(t, m.Start(context.Background()))
 	defer func() { _ = m.Stop(context.Background()) }()
 
-	require.NoError(t, m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
+	require.NoError(t, m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
 	var row model.PluginRegistration
 	require.NoError(t, db.Where("plugin_id = ?", "com.example.sqlite").First(&row).Error)
 	require.Equal(t, "market", row.Source)

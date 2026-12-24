@@ -3,27 +3,50 @@ package plugin
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestLaunchUsesSystemNodeFallback(t *testing.T) {
-	m, _, _ := makeManager(t, nil, nil)
-	require.NoError(t, os.RemoveAll(filepath.Join(m.rootDir, "runtime", "bin", "node")))
-	bin := t.TempDir()
-	sn := filepath.Join(bin, "node")
-	require.NoError(t, os.WriteFile(sn, []byte("#!/bin/sh\necho v22\n"), 0o755))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	var launched string
-	m.deps.command = func(name string, args ...string) managerCmd {
-		launched = name
-		return &managerFakeCmd{name: name, args: args}
+func TestLaunchExecutesRelativeCommandInPluginDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture uses POSIX sh")
 	}
-	md := PluginMetadata{PluginID: "fallback", Name: "fake", Version: "1.0.0", Entrypoint: "index.js"}
+	m, _, _ := makeManager(t, nil, nil)
+	m.runtimes["sh"] = "/bin/sh"
+	m.deps.command = func(name string, args ...string) managerCmd {
+		return &execCmd{cmd: exec.Command(name, args...)}
+	}
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.js"), []byte(""), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "bin"), 0o755))
+	out := filepath.Join(t.TempDir(), "env.txt")
+	script := "#!/bin/sh\n{ pwd; echo \"$GOSPEAK_PLUGIN_CREDENTIAL\"; echo \"$GOSPEAK_PLUGIN_STATE_DIR\"; } > \"$1\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bin", "run.sh"), []byte(script), 0o755))
+	md := PluginMetadata{
+		PluginID: "com.example.relative", Name: "fake", Version: "1.0.0",
+		Runtime: "sh",
+		Command: []string{"sh", "./bin/run.sh", out},
+	}
 	require.NoError(t, m.launch(context.Background(), md, dir, ""))
-	require.Equal(t, sn, launched)
+	deadline := time.Now().Add(2 * time.Second)
+	var data []byte
+	for time.Now().Before(deadline) {
+		if d, err := os.ReadFile(out); err == nil && strings.Count(string(d), "\n") >= 3 {
+			data = d
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.NotEmpty(t, data, "plugin command did not run")
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	wantDir, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	require.Equal(t, wantDir, lines[0])
+	require.NotEmpty(t, lines[1], "GOSPEAK_PLUGIN_CREDENTIAL not injected")
+	require.NotEmpty(t, lines[2], "GOSPEAK_PLUGIN_STATE_DIR not injected")
 }

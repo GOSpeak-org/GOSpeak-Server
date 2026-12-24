@@ -1,6 +1,9 @@
 package plugin
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -30,26 +33,35 @@ type managerTestRepo struct {
 func newManagerTestRepo(t *testing.T, metadata string) *managerTestRepo {
 	t.Helper()
 	r := &managerTestRepo{files: map[string]string{
-		"metadata.yaml": metadata,
-		"index.js":      "// fake plugin\n",
-		"package.json":  "{\"name\":\"fake\",\"version\":\"1.0.0\"}",
+		"metadata.yaml":     metadata,
+		"index.js":          "// fake plugin\n",
+		"package.json":      "{\"name\":\"fake\",\"version\":\"1.0.0\"}",
+		"package-lock.json": "{}",
 	}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
-		name := strings.TrimPrefix(req.URL.Path, "/")
 		r.mu.Lock()
-		r.log = append(r.log, name)
-		body, ok := r.files[name]
+		r.log = append(r.log, strings.TrimPrefix(req.URL.Path, "/"))
+		archive := r.archive()
 		r.mu.Unlock()
-		if !ok {
-			http.NotFound(w, req)
-			return
-		}
-		_, _ = w.Write([]byte(body))
+		_, _ = w.Write(archive)
 	})
 	r.server = httptest.NewServer(mux)
 	t.Cleanup(r.server.Close)
 	return r
+}
+
+func (r *managerTestRepo) archive() []byte {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range r.files {
+		_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte(body))
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	return buf.Bytes()
 }
 
 func (r *managerTestRepo) events() []string {
@@ -82,27 +94,20 @@ func makeManager(t *testing.T, repo *managerTestRepo, register RegisterFunc) (*M
 	gitLog := filepath.Join(root, "git.log")
 	npmLog := filepath.Join(root, "npm.log")
 	writeManagerScripts(t, binDir, gitLog, npmLog)
+	fakeNode := filepath.Join(binDir, "node")
+	require.NoError(t, os.WriteFile(fakeNode, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "runtimes.yaml"), []byte("node: "+fakeNode+"\n"), 0o600))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	env := &managerTestEnv{root: root, gitLog: gitLog, npmLog: npmLog}
-	nodeDir := filepath.Join(root, "runtime", "bin")
-	require.NoError(t, os.MkdirAll(nodeDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(nodeDir, "node"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	m := NewManager(root, register)
 	m.heartbeatInterval = 40 * time.Millisecond
 	m.heartbeatTimeout = 150 * time.Millisecond
 	m.shutdownTimeout = 500 * time.Millisecond
-	m.deps.runtimeBinary = func() string { return managerFakeRuntimeBinary(t) }
 	m.deps.command = func(name string, args ...string) managerCmd {
-		if name == "npm" {
+		if filepath.Base(name) == "npm" {
 			_ = os.WriteFile(npmLog, []byte(readLog(t, npmLog)+"npm "+strings.Join(args, " ")+"\n"), 0o644)
 		}
 		return &managerFakeCmd{name: name, args: args}
-	}
-	m.deps.runtimeStart = func(ctx context.Context, binary, root string) (string, func() error, error) {
-		return "127.0.0.1:1", func() error { return nil }, nil
-	}
-	m.deps.runtimeDial = func(endpoint string) (gen.RuntimeServiceClient, func() error, error) {
-		return &managerHealthyRuntimeClient{}, func() error { return nil }, nil
 	}
 	m.deps.dial = func(endpoint string) (gen.RegistrationServiceClient, func() error, error) {
 		return &managerHealthyRegistrationClient{}, func() error { return nil }, nil
@@ -126,7 +131,7 @@ func readLog(t *testing.T, path string) string {
 }
 
 func metadataFor(id string) string {
-	return fmt.Sprintf("runtime: node\nplugin_id: %s\nname: fake\nversion: 1.0.0\nentrypoint: index.js\n", id)
+	return fmt.Sprintf("plugin_id: %s\nname: fake\nversion: 1.0.0\nruntime: node\ncommand: [\"node\", \"index.js\"]\n", id)
 }
 
 func TestManagerBusinessFailuresAreSkipped(t *testing.T) {
@@ -136,21 +141,21 @@ func TestManagerBusinessFailuresAreSkipped(t *testing.T) {
 		return &gen.RegisterResponse{}, nil
 	})
 	m.deps.command = func(name string, args ...string) managerCmd {
-		if name == "npm" {
+		if filepath.Base(name) == "npm" {
 			_ = os.WriteFile(env.npmLog, []byte(readLog(t, env.npmLog)+"npm "+strings.Join(args, " ")+"\n"), 0o644)
 		}
-		if name == "npm" && failNpm {
+		if filepath.Base(name) == "npm" && failNpm {
 			return &managerFakeCmd{name: name, args: args, fail: errors.New("npm ci failed")}
 		}
 		return &managerFakeCmd{name: name, args: args}
 	}
 	require.NoError(t, m.Start(context.Background()))
 	defer func() { _ = m.Stop(context.Background()) }()
-	err := m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)})
+	err := m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)})
 	require.Error(t, err)
 	require.Contains(t, readLog(t, env.npmLog), "ci")
 	failNpm = false
-	require.NoError(t, m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
+	require.NoError(t, m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
 }
 
 func TestManagerHeartbeatBackoffAndStopLimit(t *testing.T) {
@@ -164,7 +169,7 @@ func TestManagerHeartbeatBackoffAndStopLimit(t *testing.T) {
 	}
 	require.NoError(t, m.Start(context.Background()))
 	defer func() { _ = m.Stop(context.Background()) }()
-	require.NoError(t, m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
+	require.NoError(t, m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		m.mu.Lock()
@@ -193,15 +198,15 @@ func TestManagerEnableDisablePersists(t *testing.T) {
 	})
 	require.NoError(t, m.Start(context.Background()))
 	defer func() { _ = m.Stop(context.Background()) }()
-	require.NoError(t, m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
+	require.NoError(t, m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
 	require.NoError(t, m.Disable(context.Background(), "com.example.toggle"))
 	data, err := os.ReadFile(registrationStatePath(root))
 	require.NoError(t, err)
-	require.Contains(t, string(data), "\"com.example.toggle\":false")
+	require.Contains(t, string(data), "\"enabled\":false")
 	require.NoError(t, m.Enable(context.Background(), "com.example.toggle"))
 	data, err = os.ReadFile(registrationStatePath(root))
 	require.NoError(t, err)
-	require.Contains(t, string(data), "\"com.example.toggle\":true")
+	require.Contains(t, string(data), "\"enabled\":true")
 }
 
 func TestRegistrationServerPassesThroughAPIEndpoint(t *testing.T) {
@@ -212,7 +217,7 @@ func TestRegistrationServerPassesThroughAPIEndpoint(t *testing.T) {
 	})
 	require.NoError(t, m.Start(context.Background()))
 	defer func() { _ = m.Stop(context.Background()) }()
-	require.NoError(t, m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
+	require.NoError(t, m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
 	inst := m.instances["com.example.endpoint"]
 	require.NotNil(t, inst)
 	srv := &registrationServer{m: m, pluginID: "com.example.endpoint", heartbeat: make(chan struct{}, 1), apiEndpoint: apiEndpoint}
@@ -229,7 +234,7 @@ func TestManagerReloadAndStopGraceful(t *testing.T) {
 		return &gen.RegisterResponse{}, nil
 	})
 	require.NoError(t, m.Start(context.Background()))
-	require.NoError(t, m.Install(context.Background(), managerInstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
+	require.NoError(t, m.Install(context.Background(), InstallOptions{Source: "market", URL: managerTestRepoURL(repo)}))
 	require.Equal(t, 1, regs)
 	require.NoError(t, m.Reload(context.Background(), "com.example.reload"))
 	require.Equal(t, 2, regs)
@@ -255,20 +260,6 @@ func (c *managerFailingRegistrationClient) Heartbeat(context.Context, *gen.Heart
 	return nil, errors.New("heartbeat failed")
 }
 
-type managerHealthyRuntimeClient struct{}
-
-func (*managerHealthyRuntimeClient) Install(context.Context, *gen.InstallRequest, ...grpc.CallOption) (*gen.InstallResponse, error) {
-	return &gen.InstallResponse{Installed: true}, nil
-}
-func (*managerHealthyRuntimeClient) List(context.Context, *gen.ListRuntimesRequest, ...grpc.CallOption) (*gen.ListRuntimesResponse, error) {
-	return &gen.ListRuntimesResponse{Runtimes: []*gen.RuntimeVersion{{Kind: "node", Version: "20.0.0", Active: true}}}, nil
-}
-func (*managerHealthyRuntimeClient) Use(context.Context, *gen.UseRuntimeRequest, ...grpc.CallOption) (*gen.UseRuntimeResponse, error) {
-	return &gen.UseRuntimeResponse{Ok: true}, nil
-}
-
-var _ gen.RuntimeServiceClient = (*managerHealthyRuntimeClient)(nil)
-
 type managerFakeCmd struct {
 	name string
 	args []string
@@ -284,13 +275,6 @@ func (c *managerFakeCmd) Start() error {
 }
 func (c *managerFakeCmd) Wait() error        { return nil }
 func (c *managerFakeCmd) ProcessKill() error { return nil }
-
-func managerFakeRuntimeBinary(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "gospeak.runtime")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755))
-	return path
-}
 
 type managerHealthyRegistrationClient struct{}
 

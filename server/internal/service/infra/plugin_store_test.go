@@ -6,7 +6,6 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/plugin"
-	"GOSpeak/internal/plugin/gen"
 	"GOSpeak/internal/repository"
 
 	"github.com/glebarez/sqlite"
@@ -22,15 +21,6 @@ func (*pluginStoreTestManager) Reload(context.Context, string) error            
 func (*pluginStoreTestManager) Uninstall(context.Context, string) error              { return nil }
 func (*pluginStoreTestManager) Enable(context.Context, string) error                 { return nil }
 func (*pluginStoreTestManager) Disable(context.Context, string) error                { return nil }
-func (*pluginStoreTestManager) RuntimeInstall(context.Context, string, string, string) (bool, bool, error) {
-	return false, false, nil
-}
-func (*pluginStoreTestManager) RuntimeList(context.Context, string) ([]*gen.RuntimeVersion, error) {
-	return nil, nil
-}
-func (*pluginStoreTestManager) RuntimeUse(context.Context, string, string) (bool, bool, error) {
-	return false, false, nil
-}
 
 func TestPluginServiceReadsStoreRowsAndDisable(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

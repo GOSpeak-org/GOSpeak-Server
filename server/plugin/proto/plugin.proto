@@ -141,47 +141,4 @@ message HandleEventRequest {
 
 message HandleEventResponse {}
 
-service RuntimeService {
-  rpc Install(InstallRequest) returns (InstallResponse);
-  rpc List(ListRuntimesRequest) returns (ListRuntimesResponse);
-  rpc Use(UseRuntimeRequest) returns (UseRuntimeResponse);
-}
 
-message InstallRequest {
-  string kind = 1;
-  string version = 2;
-  string mirror = 3;
-  string reason = 4;
-  string request_id = 5;
-}
-
-message InstallResponse {
-  bool installed = 1;
-  bool unsupported = 2;
-}
-
-message ListRuntimesRequest {
-  string kind = 1;
-}
-
-message RuntimeVersion {
-  string kind = 1;
-  string version = 2;
-  bool active = 3;
-}
-
-message ListRuntimesResponse {
-  repeated RuntimeVersion runtimes = 1;
-}
-
-message UseRuntimeRequest {
-  string kind = 1;
-  string version = 2;
-  string reason = 3;
-  string request_id = 4;
-}
-
-message UseRuntimeResponse {
-  bool ok = 1;
-  bool unsupported = 2;
-}

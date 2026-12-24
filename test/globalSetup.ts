@@ -5,21 +5,18 @@ import {
 } from "node:child_process";
 import {
 	appendFileSync,
-	chmodSync,
 	copyFileSync,
 	cpSync,
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
-	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 import { createServer } from "node:http";
@@ -52,38 +49,9 @@ interface ExtraServerInfo {
 
 function preparePluginFixture(): PluginFixture {
 	const root = join(runtimeDir, "plugins");
-	const binDir = join(root, "bin");
-	const runtimeDownload = join(
-		root,
-		"runtime",
-		"download",
-		"node",
-		"v22.0.0",
-		"bin",
-	);
-	const runtimeBin = join(root, "runtime", "bin");
-	mkdirSync(binDir, { recursive: true });
-	mkdirSync(runtimeDownload, { recursive: true });
-	mkdirSync(runtimeBin, { recursive: true });
-	mkdirSync(join(root, "runtime", "credentials"), { recursive: true });
-	mkdirSync(join(root, "runtime", "state"), { recursive: true });
-
-	execFileSync("go", ["build", "-o", join(binDir, "gospeak.runtime"), "."], {
-		cwd: join(setupDir, "plugin", "testdata", "gospeak.runtime"),
-		stdio: "inherit",
-	});
-
-	const nodeBin = join(runtimeDownload, "node");
-	copyFileSync(process.execPath, nodeBin);
-	chmodSync(nodeBin, 0o755);
-	const link = join(runtimeBin, "node");
-	try {
-		if (existsSync(link) || lstatSync(link).isSymbolicLink())
-			rmSync(link, { force: true });
-	} catch {
-		// no existing link
-	}
-	symlinkSync(nodeBin, link);
+	rmSync(root, { recursive: true, force: true });
+	mkdirSync(root, { recursive: true });
+	writeFileSync(join(root, "runtimes.yaml"), `node: ${process.execPath}\n`, { mode: 0o600 });
 
 	const source = join(runtimeDir, "plugin-repo");
 	rmSync(source, { recursive: true, force: true });
@@ -316,7 +284,7 @@ export default async function setup(): Promise<() => Promise<void>> {
 		// 只透出运行 Go 二进制所需的最小环境：避免开发者的 GOSPEAK_ENV_FILE /
 		// 生产密钥类变量进入被测进程，保证集成测试可复现、与本地 shell 无关。
 		env: {
-			PATH: process.env.PATH ?? "",
+			PATH: dirname(process.execPath) + delimiter + (process.env.PATH ?? ""),
 			HOME: process.env.HOME ?? "",
 			TMPDIR: process.env.TMPDIR ?? "",
 			APP_ENV: "test",
@@ -349,7 +317,7 @@ export default async function setup(): Promise<() => Promise<void>> {
 			STORAGE_LOCAL_DIR: join(dir, "uploads"),
 			EMAIL_ENABLED: "false",
 			JWT_KEY: "integration-test-jwt-key",
-			GOSPEAK_TEST_PLUGIN_ROOT: extra.root,
+			GOSPEAK_PLUGIN_ROOT: extra.root,
 			GOSPEAK_TEST_PLUGIN_SOURCE: extra.source,
 			GOSPEAK_TEST_PAGE_URL: extra.pageURL,
 		},

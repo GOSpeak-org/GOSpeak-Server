@@ -25,6 +25,15 @@ func seedPermissions(permRepo *repository.PermissionRepository) {
 			logger.WithComponent("Seed").Warnf("同步角色 %s 权限失败: %v", roleName, err)
 		}
 	}
+
+	// 收回默认角色里已下线的权限（只针对明确列出的角色+权限码，不影响其他自定义）。
+	for roleName, codes := range model.RevokedRolePermissions {
+		for _, code := range codes {
+			if err := permRepo.RevokeRolePermission(roleName, code); err != nil {
+				logger.WithComponent("Seed").Warnf("收回角色 %s 权限 %s 失败: %v", roleName, code, err)
+			}
+		}
+	}
 	logger.WithComponent("Seed").Info("权限系统初始化完成")
 }
 

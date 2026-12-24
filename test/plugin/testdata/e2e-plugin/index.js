@@ -21,7 +21,6 @@ const registration = new proto.RegistrationService(
 	endpoint,
 	grpc.credentials.createInsecure(),
 );
-const api = new proto.PluginAPIService(endpoint, grpc.credentials.createInsecure());
 const hookServer = new grpc.Server();
 
 function call(client, method, request) {
@@ -55,6 +54,7 @@ async function main() {
 		hook_endpoint: "127.0.0.1:" + hookPort,
 		pages,
 	});
+	const api = new proto.PluginAPIService(response.api_endpoint, grpc.credentials.createInsecure());
 	const calls = [];
 	const record = async (label, promise) => {
 		try {

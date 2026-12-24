@@ -1,10 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
 	api,
 	assertSuccess,
 	getAdminToken,
+	loginAdmin,
 	waitFor,
 	getBaseURL,
 } from "../helpers/api";
@@ -24,12 +26,6 @@ interface PluginItem {
 	version: string;
 	enabled: boolean;
 	route_path: string;
-}
-
-interface RuntimeVersion {
-	kind: string;
-	version: string;
-	active: boolean;
 }
 
 async function pluginApi<T>(
@@ -55,35 +51,24 @@ describe("plugin end-to-end", () => {
 	let token: string;
 
 	beforeAll(async () => {
-		token = await getAdminToken();
+		const admin = await loginAdmin();
+		token = admin.access_token;
+		// fixture 通过 GetUser 验证插件 API；把硬编码占位 UUID 换成当前实例真实管理员 UUID。
+		const entry = join(serverInfo.plugin_source, "index.js");
+		const current = readFileSync(entry, "utf8");
+		const patched = current.replace(
+			"00000000-0000-0000-0000-000000000001",
+			admin.user.uuid,
+		);
+		if (patched !== current) {
+			writeFileSync(entry, patched);
+			execFileSync("git", ["add", "index.js"], { cwd: serverInfo.plugin_source });
+			execFileSync("git", ["commit", "-q", "-m", "fixture user uuid"], {
+				cwd: serverInfo.plugin_source,
+			});
+		}
 	});
 
-	it("selects the offline node runtime via management API", async () => {
-		const list = assertSuccess(
-			await pluginApi<{ items: RuntimeVersion[] }>(
-				token,
-				"/runtime/list",
-				{},
-				"GET",
-			),
-		);
-		expect(list.items.some((v) => v.kind === "node" && v.active)).toBe(true);
-		const use = await pluginApi<{ ok: boolean }>(token, "/runtime/use", {
-			kind: "node",
-			version: "22.0.0",
-		});
-		expect(use.code).toBe(0);
-		expect(assertSuccess(use).ok).toBe(true);
-		const python = await pluginApi<{ unsupported: boolean }>(
-			token,
-			"/runtime/install",
-			{
-				kind: "python",
-				version: "3.12.0",
-			},
-		);
-		expect(assertSuccess(python).unsupported).toBe(true);
-	});
 
 	it("installs a local git plugin offline and registers it", async () => {
 		const source = serverInfo.plugin_source;
@@ -111,9 +96,28 @@ describe("plugin end-to-end", () => {
 			PLUGIN_ID,
 			"calls.json",
 		);
+		const expectedCalls = [
+			"GetUser",
+			"ListRooms",
+			"GetConfig",
+			"KVSave",
+			"KVLoad",
+			"CreateRoom",
+			"ReportError",
+		];
 		const callsRaw = await waitFor(
 			async () => existsSync(statePath) && readFileSync(statePath, "utf8"),
-			(v) => typeof v === "string" && v.includes("GetUser"),
+			(v) => {
+				if (typeof v !== "string") return false;
+				try {
+					const list = JSON.parse(v) as Array<{ label?: string }>;
+					return expectedCalls.every((label) =>
+						list.some((call) => call.label === label),
+					);
+				} catch {
+					return false;
+				}
+			},
 			{ label: "plugin API calls" },
 		);
 		if (typeof callsRaw !== "string") throw new Error("calls.json is empty");
@@ -123,15 +127,7 @@ describe("plugin end-to-end", () => {
 			error?: string;
 			result?: unknown;
 		}>;
-		for (const label of [
-			"GetUser",
-			"ListRooms",
-			"GetConfig",
-			"KVSave",
-			"KVLoad",
-			"CreateRoom",
-			"ReportError",
-		]) {
+		for (const label of expectedCalls) {
 			const call = calls.find((c) => c.label === label);
 			expect(call, `plugin API ${label} missing: ${callsRaw}`).toBeDefined();
 			expect(call?.error, `plugin API ${label} failed`).toBeUndefined();

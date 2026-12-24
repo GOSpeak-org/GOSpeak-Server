@@ -1,20 +1,17 @@
 package plugin
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
-	"time"
 
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/plugin/gen"
@@ -23,8 +20,8 @@ import (
 )
 
 const (
-	pluginRoutePrefix = "/plugins/"
-	pluginStateEnv    = stateEnvName
+	maxArchiveBytes   = 64 << 20
+	maxExtractedBytes = 256 << 20
 )
 
 type InstallOptions struct {
@@ -34,36 +31,8 @@ type InstallOptions struct {
 	Version string
 }
 
-type managerInstallOptions = InstallOptions
-
 func registrationStatePath(root string) string {
 	return filepath.Join(root, "runtime", "state", "_registrations.json")
-}
-
-func parseRegistrationState(raw []byte) (map[string]bool, error) {
-	var out map[string]bool
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func marshalRegistrationState(in map[string]bool) ([]byte, error) {
-	return json.Marshal(in)
-}
-
-func defaultConfirmPage(pluginID, mode, routePath, entryURL string) error {
-	if mode != "spa" && mode != "iframe" {
-		return fmt.Errorf("unsupported page mode %q", mode)
-	}
-	if routePath != pluginRoutePrefix+pluginID+"/" {
-		return fmt.Errorf("page route must be %s", pluginRoutePrefix+pluginID+"/")
-	}
-	u, err := url.Parse(entryURL)
-	if err != nil || u.Host == "" {
-		return errors.New("invalid page entry_url")
-	}
-	return nil
 }
 
 func (m *Manager) fetchPlugin(ctx context.Context, opts InstallOptions, dest string) (PluginMetadata, string, error) {
@@ -114,31 +83,105 @@ func (m *Manager) runFetch(ctx context.Context, opts InstallOptions, dest string
 }
 
 func (m *Manager) downloadTarball(ctx context.Context, rawURL, dest string) error {
-	base := strings.TrimRight(rawURL, "/")
-	for _, suffix := range []string{"/metadata.yaml", "/index.js", "/package.json"} {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+suffix, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetch plugin archive: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch plugin archive: status %d", resp.StatusCode)
+	}
+	gz, err := gzip.NewReader(io.LimitReader(resp.Body, maxArchiveBytes))
+	if err != nil {
+		return fmt.Errorf("plugin archive: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var extracted int64
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
 		if err != nil {
-			return err
+			return fmt.Errorf("plugin archive: %w", err)
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("fetch %s: %w", suffix, err)
+		name := filepath.Clean(filepath.FromSlash(hdr.Name))
+		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(os.PathSeparator)) {
+			return fmt.Errorf("plugin archive: unsafe entry %q", hdr.Name)
 		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return fmt.Errorf("fetch %s: status %d", suffix, resp.StatusCode)
+		target := filepath.Join(dest, name)
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if hdr.Size < 0 || extracted+hdr.Size > maxExtractedBytes {
+				return errors.New("plugin archive too large")
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(f, io.LimitReader(tr, hdr.Size))
+			closeErr := f.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			extracted += hdr.Size
+		default:
+			return fmt.Errorf("plugin archive: unsupported entry %q", hdr.Name)
 		}
-		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			return err
+	}
+	return normalizeArchiveRoot(dest)
+}
+
+// normalizeArchiveRoot 兼容带单一顶层目录的 tarball（如 GitHub 归档），把含
+// metadata.yaml 的那一层内容提升到 dest 根，使后续按插件根读取文件保持一致。
+func normalizeArchiveRoot(dest string) error {
+	if _, err := os.Stat(filepath.Join(dest, "metadata.yaml")); err == nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		return err
+	}
+	var root string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
 		}
-		name := strings.TrimPrefix(suffix, "/")
-		if err := os.WriteFile(filepath.Join(dest, name), body, 0o644); err != nil {
+		if _, err := os.Stat(filepath.Join(dest, entry.Name(), "metadata.yaml")); err == nil {
+			if root != "" {
+				return errors.New("plugin archive has multiple metadata roots")
+			}
+			root = filepath.Join(dest, entry.Name())
+		}
+	}
+	if root == "" {
+		return nil
+	}
+	nested, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range nested {
+		if err := os.Rename(filepath.Join(root, entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
 			return err
 		}
 	}
-	return nil
+	return os.Remove(root)
 }
 
 func (m *Manager) npmInstall(ctx context.Context, dir string, md PluginMetadata) error {
@@ -147,7 +190,7 @@ func (m *Manager) npmInstall(ctx context.Context, dir string, md PluginMetadata)
 		args = append(args, "--registry", md.NPMRegistry)
 	}
 	args = append(args, md.NPMArgs...)
-	cmd := m.deps.command("npm", args...)
+	cmd := m.deps.command(m.npmBinary(), args...)
 	if realCmd, ok := cmd.(*execCmd); ok {
 		realCmd.cmd.Dir = dir
 	}
@@ -172,7 +215,7 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) error {
 		}
 		return m.pluginFailure("install", opts.URL, err)
 	}
-	if err := m.npmInstall(ctx, stagedDir, md); err != nil {
+	if err := m.installDeps(ctx, stagedDir, md); err != nil {
 		if removeErr := os.RemoveAll(stagedDir); removeErr != nil {
 			logger.WithComponent("plugin").Warnf("cleanup staged dir %s failed: %v", stagedDir, removeErr)
 		}
@@ -244,22 +287,20 @@ func (m *Manager) launch(ctx context.Context, md PluginMetadata, dir, source str
 		srv.Stop()
 		return err
 	}
-	node, _, ok := resolveNode(m.rootDir)
-	if !ok {
-		return errors.New("no node runtime available")
+	interpreter, err := m.resolveRuntime(md)
+	if err != nil {
+		return err
 	}
-	env := append(os.Environ(), credentialEnvName+"="+credPath, pluginStateEnv+"="+stateDir)
-	entry := filepath.Join(dir, md.Entrypoint)
-	cmd := m.deps.command(node, entry)
+	env := append(os.Environ(), credentialEnvName+"="+credPath, stateEnvName+"="+stateDir)
+	cmd := m.deps.command(interpreter, md.Command[1:]...)
 	if realCmd, ok := cmd.(*execCmd); ok {
 		realCmd.cmd.Dir = dir
 		realCmd.cmd.Env = env
 	}
-	_ = env
 	runCtx, cancel := context.WithCancel(context.Background())
 	inst := &pluginInstance{
 		pluginID: md.PluginID, metadata: md, dir: dir, credPath: credPath,
-		server: srv, listener: lis, cmd: cmd, cancel: cancel, status: instanceRunning,
+		server: srv, cmd: cmd, cancel: cancel, status: instanceRunning,
 	}
 	client, closeConn, err := m.deps.dial(net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", port)))
 	if err != nil {
@@ -379,139 +420,4 @@ func (m *Manager) IsEnabled(pluginID string) bool {
 	defer m.mu.Unlock()
 	enabled, ok := m.registrations[pluginID]
 	return !ok || enabled
-}
-
-type runtimeClient struct {
-	gen.UnimplementedRuntimeServiceServer
-	mu          sync.Mutex
-	m           *Manager
-	client      gen.RuntimeServiceClient
-	closeFn     func() error
-	listener    net.Listener
-	server      *grpc.Server
-	stopProcess func() error
-}
-
-func newRuntimeClient(m *Manager) *runtimeClient { return &runtimeClient{m: m} }
-
-func (r *runtimeClient) verifyNode(ctx context.Context) error {
-	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	list, err := r.client.List(callCtx, &gen.ListRuntimesRequest{Kind: "node"})
-	if err != nil {
-		return fmt.Errorf("runtime handshake: %w", err)
-	}
-	for _, rt := range list.GetRuntimes() {
-		if rt.GetKind() == "node" && rt.GetActive() {
-			return nil
-		}
-	}
-	return errors.New("runtime handshake: no active node runtime")
-}
-
-func (r *runtimeClient) Install(ctx context.Context, req *gen.InstallRequest) (*gen.InstallResponse, error) {
-	r.mu.Lock()
-	client := r.client
-	r.mu.Unlock()
-	if client == nil {
-		return nil, errors.New("runtime not connected")
-	}
-	return client.Install(ctx, req)
-}
-
-func (r *runtimeClient) List(ctx context.Context, req *gen.ListRuntimesRequest) (*gen.ListRuntimesResponse, error) {
-	r.mu.Lock()
-	client := r.client
-	r.mu.Unlock()
-	if client == nil {
-		return nil, errors.New("runtime not connected")
-	}
-	resp, err := client.List(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(resp.Runtimes, func(i, j int) bool { return resp.Runtimes[i].Version < resp.Runtimes[j].Version })
-	return resp, nil
-}
-
-func (r *runtimeClient) Use(ctx context.Context, req *gen.UseRuntimeRequest) (*gen.UseRuntimeResponse, error) {
-	r.mu.Lock()
-	client := r.client
-	r.mu.Unlock()
-	if client == nil {
-		return nil, errors.New("runtime not connected")
-	}
-	return client.Use(ctx, req)
-}
-
-func (r *runtimeClient) stop(timeout time.Duration) {
-	r.mu.Lock()
-	closeFn := r.closeFn
-	server := r.server
-	listener := r.listener
-	stopProcess := r.stopProcess
-	r.mu.Unlock()
-	if stopProcess != nil {
-		_ = stopProcess()
-	}
-	if server != nil {
-		done := make(chan struct{})
-		go func() { server.GracefulStop(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(timeout):
-			server.Stop()
-		}
-	}
-	if listener != nil {
-		_ = listener.Close()
-	}
-	if closeFn != nil {
-		_ = closeFn()
-	}
-}
-
-// runtimeUnavailableErr 是运行层未就绪时的可操作错误（会进服务日志）。
-const runtimeUnavailableErr = "plugin runtime is not ready: install Node.js 22+ and ensure /app/plugins/bin/gospeak.runtime exists, then restart the service"
-
-func (m *Manager) RuntimeInstall(ctx context.Context, kind, version, mirror string) (bool, bool, error) {
-	r := m.currentRuntime()
-	if r == nil {
-		return false, false, errors.New(runtimeUnavailableErr)
-	}
-	resp, err := r.Install(ctx, &gen.InstallRequest{Kind: kind, Version: version, Mirror: mirror})
-	if err != nil {
-		return false, false, err
-	}
-	return resp.GetInstalled(), resp.GetUnsupported(), nil
-}
-
-func (m *Manager) RuntimeList(ctx context.Context, kind string) ([]*gen.RuntimeVersion, error) {
-	r := m.currentRuntime()
-	if r == nil {
-		return nil, errors.New(runtimeUnavailableErr)
-	}
-	resp, err := r.List(ctx, &gen.ListRuntimesRequest{Kind: kind})
-	if err != nil {
-		return nil, err
-	}
-	return resp.GetRuntimes(), nil
-}
-
-func (m *Manager) RuntimeUse(ctx context.Context, kind, version string) (bool, bool, error) {
-	r := m.currentRuntime()
-	if r == nil {
-		return false, false, errors.New(runtimeUnavailableErr)
-	}
-	resp, err := r.Use(ctx, &gen.UseRuntimeRequest{Kind: kind, Version: version})
-	if err != nil {
-		return false, false, err
-	}
-	return resp.GetOk(), resp.GetUnsupported(), nil
-}
-
-func (m *Manager) currentRuntime() *runtimeClient {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.runtime
 }

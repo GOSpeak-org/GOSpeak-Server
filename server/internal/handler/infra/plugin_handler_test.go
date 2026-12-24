@@ -9,7 +9,6 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/plugin"
-	"GOSpeak/internal/plugin/gen"
 	"GOSpeak/internal/service/infra"
 
 	"github.com/gin-gonic/gin"
@@ -25,7 +24,6 @@ type fakePluginManager struct {
 	uninstalled []string
 	enabled     []string
 	disabled    []string
-	runtimeSeen [][3]string
 }
 
 func (f *fakePluginManager) Install(_ context.Context, opts plugin.InstallOptions) error {
@@ -58,23 +56,6 @@ func (f *fakePluginManager) Disable(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakePluginManager) RuntimeInstall(_ context.Context, kind, version, mirror string) (bool, bool, error) {
-	f.runtimeSeen = append(f.runtimeSeen, [3]string{kind, version, mirror})
-	return kind == "node", kind == "python", nil
-}
-
-func (f *fakePluginManager) RuntimeList(_ context.Context, kind string) ([]*gen.RuntimeVersion, error) {
-	if kind == "python" {
-		return nil, infra.PluginUnsupported
-	}
-	return []*gen.RuntimeVersion{{Kind: "node", Version: "v20.19.0", Active: true}}, nil
-}
-
-func (f *fakePluginManager) RuntimeUse(_ context.Context, kind, version string) (bool, bool, error) {
-	f.runtimeSeen = append(f.runtimeSeen, [3]string{kind, version, ""})
-	return kind == "node", kind == "python", nil
-}
-
 func newPluginTestEnv(t *testing.T) (*gin.Engine, *fakePluginManager, *gorm.DB, *PluginHandler) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -92,9 +73,6 @@ func newPluginTestEnv(t *testing.T) (*gin.Engine, *fakePluginManager, *gorm.DB, 
 	r.POST("/enable", h.Enable)
 	r.POST("/disable", h.Disable)
 	r.POST("/config", h.Config)
-	r.GET("/runtime/list", h.RuntimeList)
-	r.POST("/runtime/install", h.RuntimeInstall)
-	r.POST("/runtime/use", h.RuntimeUse)
 	return r, mgr, db, h
 }
 
@@ -164,6 +142,7 @@ func TestPluginListAndValidation(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), "com.example.demo")
+	require.NotContains(t, w.Body.String(), "\"runtime\"")
 
 	w = postJSON(r, "/enable", `{}`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
@@ -171,35 +150,6 @@ func TestPluginListAndValidation(t *testing.T) {
 
 	w = postJSON(r, "/config", `{"plugin_id":"com.example.demo","config_json":{"bad":}`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestPluginRuntimeInstallAndUse(t *testing.T) {
-	r, mgr, _, _ := newPluginTestEnv(t)
-
-	w := postJSON(r, "/runtime/install", `{"kind":"node","version":"v20.19.0","mirror":"https://mirror"}`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"installed":true`)
-	require.Equal(t, [3]string{"node", "v20.19.0", "https://mirror"}, mgr.runtimeSeen[0])
-
-	w = postJSON(r, "/runtime/install", `{"kind":"python","version":"3.12"}`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"unsupported":true`)
-
-	w = postJSON(r, "/runtime/use", `{"kind":"python","version":"3.12"}`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"unsupported":true`)
-
-	req := httptest.NewRequest(http.MethodGet, "/runtime/list?kind=node", nil)
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "v20.19.0")
-
-	req = httptest.NewRequest(http.MethodGet, "/runtime/list?kind=python", nil)
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"items":[]`)
 }
 
 func TestPluginRequiresManager(t *testing.T) {
@@ -212,43 +162,4 @@ func TestPluginRequiresManager(t *testing.T) {
 	w := postJSON(r, "/install", `{"source":"x"}`)
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 	require.Contains(t, w.Body.String(), `"code":5001`)
-}
-
-// 管理面需要知道插件运行层是否就绪：/plugin/list 与 /plugin/runtime/list 会带上
-// runtime 字段，供管理页提示「需要安装运行时」。
-func TestPluginListReportsRuntimeStatus(t *testing.T) {
-	r, _, _, h := newPluginTestEnv(t)
-	h.SetRuntimeStatusProvider(func() PluginRuntimeStatus {
-		return PluginRuntimeStatus{
-			Ready:  false,
-			Reason: "node runtime not found",
-			Hint:   "需要 Node.js 22+ 与 /app/plugins",
-		}
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/list", nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"runtime"`)
-	require.Contains(t, w.Body.String(), `"ready":false`)
-	require.Contains(t, w.Body.String(), "node runtime not found")
-	require.Contains(t, w.Body.String(), "需要 Node.js 22+")
-
-	req = httptest.NewRequest(http.MethodGet, "/runtime/list?kind=node", nil)
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"runtime"`)
-}
-
-// 未注入状态来源时保持原响应体（向后兼容，客户端可忽略新增字段）。
-func TestPluginListOmitsRuntimeStatusWithoutProvider(t *testing.T) {
-	r, _, _, _ := newPluginTestEnv(t)
-
-	req := httptest.NewRequest(http.MethodGet, "/list", nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.NotContains(t, w.Body.String(), `"runtime"`)
 }

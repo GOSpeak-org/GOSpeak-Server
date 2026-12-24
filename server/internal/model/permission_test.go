@@ -49,8 +49,8 @@ func TestDefaultRolePermissionsContainDomainCodes(t *testing.T) {
 	for _, code := range DefaultRolePermissions["user"] {
 		user[code] = struct{}{}
 	}
-	if _, ok := user[permcode.PermDomainCreate]; !ok {
-		t.Error("user role missing domain:create")
+	if _, ok := user[permcode.PermDomainCreate]; ok {
+		t.Error("user role must not have domain:create by default")
 	}
 	// 后台只读权限不应默认授予普通用户，否则所有人都能看到管理入口。
 	for _, code := range []string{permcode.PermUserRead, permcode.PermRoleRead} {

@@ -146,11 +146,18 @@ var DefaultRolePermissions = map[string][]string{
 	},
 	"user": {
 		PermRoomCreate, PermRoomRead,
-		PermDomainCreate,
+		// PermDomainCreate 默认不授予普通用户：新建域属于管理动作，仅默认
+		// 授予 admin，需要时由管理员在角色管理里显式授予。
 		// PermUserRead / PermRoleRead 属于平台后台只读权限：授予普通用户会让
 		// 侧栏「管理」入口与用户/角色管理页对所有人可见。仅 admin 持有。
 		PermMessageSend, PermMessageRead,
 		PermAnnouncementRead,
 	},
 	"ban": {},
+}
+
+// RevokedRolePermissions 曾经在默认角色权限里、现已收回的权限。
+// 启动种子时按此名单从对应角色移除，保证存量库升级后与 DefaultRolePermissions 一致。
+var RevokedRolePermissions = map[string][]string{
+	"user": {PermDomainCreate},
 }
