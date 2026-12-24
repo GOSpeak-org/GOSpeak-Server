@@ -13,8 +13,8 @@ type stubConn struct {
 	ws.ClientMessenger
 }
 
-func (stubConn) ID() string            { return "stub-1" }
-func (stubConn) Claims() *pkg.Claims   { return nil }
+func (stubConn) ID() string          { return "stub-1" }
+func (stubConn) Claims() *pkg.Claims { return nil }
 
 // ACK 收口约定：失败必须走 error 返回路径（*AppError，data 为空），
 // 禁止把错误塞进成功 ACK 的 data（旧 {"error","code"} 旁路）。

@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"GOSpeak/internal/bus"
-	"GOSpeak/internal/model"
 	"GOSpeak/internal/logger"
+	"GOSpeak/internal/model"
 )
 
 // roomMetaStore 是 membershipStore 可选实现的扩展接口：

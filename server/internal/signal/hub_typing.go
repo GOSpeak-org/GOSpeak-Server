@@ -1,10 +1,10 @@
 package signal
 
 import (
-	"GOSpeak/internal/protocol"
-	"GOSpeak/internal/policy"
-	"GOSpeak/internal/ws"
 	"GOSpeak/internal/logger"
+	"GOSpeak/internal/policy"
+	"GOSpeak/internal/protocol"
+	"GOSpeak/internal/ws"
 	"time"
 )
 

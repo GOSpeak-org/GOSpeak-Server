@@ -3,11 +3,11 @@ package signal
 import (
 	"strings"
 
-	"GOSpeak/internal/model"
-	"GOSpeak/internal/protocol"
-	"GOSpeak/internal/permcode"
-	"GOSpeak/internal/ws"
 	"GOSpeak/internal/logger"
+	"GOSpeak/internal/model"
+	"GOSpeak/internal/permcode"
+	"GOSpeak/internal/protocol"
+	"GOSpeak/internal/ws"
 )
 
 // ─── 离开房间 ───

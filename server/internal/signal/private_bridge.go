@@ -2,9 +2,9 @@ package signal
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/pkg/message"
 	"GOSpeak/internal/policy"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/ws"
 )
 

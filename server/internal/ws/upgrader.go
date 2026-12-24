@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"GOSpeak/internal/logger"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/logger"
 )
 
 // ConnectPolicy 在 JWT 校验通过后、协议升级前对身份做一次策略判决。

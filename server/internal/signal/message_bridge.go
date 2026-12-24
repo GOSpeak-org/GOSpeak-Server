@@ -4,8 +4,8 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/protocol"
 	message "GOSpeak/internal/pkg/message"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/ws"
 )
 

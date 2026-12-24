@@ -9,7 +9,7 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-		"GOSpeak/internal/service/chat"
+	"GOSpeak/internal/service/chat"
 )
 
 // ─── mock message service ───

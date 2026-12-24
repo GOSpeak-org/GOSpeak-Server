@@ -96,4 +96,3 @@ func TestHub_Fanout_ACL_Isolation(t *testing.T) {
 		t.Fatal("expected both domain rooms to exist with different keys")
 	}
 }
-
