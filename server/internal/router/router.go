@@ -243,6 +243,9 @@ func serveSPA(r *gin.Engine, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		if fileServer != nil && hasFile(path) {
+			if isImmutableAssetPath(path) {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			fileServer.ServeHTTP(c.Writer, c.Request)
 			return
 		}
@@ -254,6 +257,20 @@ func serveSPA(r *gin.Engine, cfg *config.Config) gin.HandlerFunc {
 	}
 	r.NoRoute(fallback)
 	return fallback
+}
+
+// Vite 构建产物中带内容哈希的目录（见 client/web/vite.config.ts 的
+// assetFileNames / chunkFileNames / entryFileNames）。文件名随内容变化，
+// 可长期强缓存；index.html 入口仍走 no-store。放在源站设置，不依赖 edge。
+var immutableAssetPrefixes = []string{"/assets/", "/chunks/", "/entries/"}
+
+func isImmutableAssetPath(path string) bool {
+	for _, prefix := range immutableAssetPrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // serveUploads 以安全响应头提供上传文件，并拒绝路径穿越。

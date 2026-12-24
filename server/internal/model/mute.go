@@ -15,7 +15,7 @@ type Mute struct {
 	MuterUUID string     `gorm:"type:uuid;index" json:"muter_uuid"`
 	Duration  int64      `json:"duration"` // 禁言秒数，0 = 永久
 	Permanent bool       `gorm:"default:false" json:"permanent"`
-	ExpiresAt *time.Time `json:"expires_at"` // nil = 永久禁言
+	ExpiresAt *time.Time `gorm:"index:idx_mutes_expires_at" json:"expires_at"` // nil = 永久禁言
 	Reason    string     `gorm:"size:255" json:"reason"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`

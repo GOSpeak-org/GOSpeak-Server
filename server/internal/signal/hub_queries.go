@@ -195,6 +195,7 @@ func (h *Hub) IsRoomMember(room, identity string) bool {
 	// 1. 优先读 KV（无锁，跨实例可见）
 	if h.membershipStore != nil {
 		kvCtx, kvCancel := kvTimeoutCtx()
+		defer kvCancel()
 		if snap, err := h.membershipStore.GetRoomMembers(kvCtx, room); err == nil {
 			for _, m := range snap.Members {
 				if m.Identity == identity {
@@ -202,7 +203,6 @@ func (h *Hub) IsRoomMember(room, identity string) bool {
 				}
 			}
 		}
-		kvCancel()
 	}
 
 	// 2. KV 未命中 → fallback 本地 map

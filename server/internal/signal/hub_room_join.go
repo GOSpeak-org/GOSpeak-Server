@@ -306,8 +306,8 @@ func (h *Hub) OnRoomJoin(c ws.ClientMessenger, data string) (string, error) {
 
 	// 断连宽限期内同一 identity 重新走 room:join（语音房重连只补信令面注册、媒体仍在）
 	// 也视为已重新加入：取消待执行的 SFU 清理，避免媒体 participant 被移除后用户掉线。
-	// 取消与成员关系提交必须在同一个 cleanupMu 临界区内完成：宽限清理同样在
-	// cleanupMu 下做 live 检查并 dispatch，互斥后才不会出现「重连已提交、清理仍执行」。
+	// 取消与成员关系提交在同一 cleanupMu 临界区内完成；同 key 的清理若已开始
+	// dispatch，会先等待它完成再提交，避免「重连已提交、清理仍执行」。
 	h.withPendingCleanupCancel(key, identity, func() {
 		h.mu.Lock()
 		slots := h.connSlots[c.ID()]
@@ -540,31 +540,38 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 		UpdatedAtMS: now,
 		ExpiresAtMS: now + membershipLeaseDuration.Milliseconds(),
 	})
-	// 收集旧房间清理信息（暂不删除，注册失败时保持原状）
-	for oldKey, oldRoom := range h.rooms {
-		if oldKey == newKey {
-			continue
+	// 收集旧房间清理信息（暂不删除，注册失败时保持原状）。
+	// connSlots 是连接当前所在房间的唯一事实源，无需全扫 h.rooms（O(房间数) → O(1)）。
+	if slots := h.connSlots[c.ID()]; slots != nil {
+		for i, oldKey := range [2]string{slots.TextRoom, slots.VoiceRoom} {
+			if oldKey == "" || oldKey == newKey || (i == 1 && oldKey == slots.TextRoom) {
+				continue
+			}
+			oldRoom := h.rooms[oldKey]
+			if oldRoom == nil {
+				continue
+			}
+			oldMember, ok := oldRoom.Members[c.ID()]
+			if !ok {
+				continue
+			}
+			oldCleanups = append(oldCleanups, &switchCleanup{
+				key:         oldKey,
+				identity:    oldMember.Identity,
+				stream:      oldMember.Stream,
+				wasSpeaking: oldRoom.Speaking[oldMember.Identity],
+			})
 		}
-		oldMember, ok := oldRoom.Members[c.ID()]
-		if !ok {
-			continue
-		}
-		oldCleanups = append(oldCleanups, &switchCleanup{
-			key:         oldKey,
-			identity:    oldMember.Identity,
-			stream:      oldMember.Stream,
-			wasSpeaking: oldRoom.Speaking[oldMember.Identity],
-		})
 	}
 	h.mu.Unlock()
 	// 本地预提交（锁内）后再写 KV：即使进程在 KV 写后崩溃，远端也能通过本地
 	// 提交后的广播看到成员，避免“KV 有成员但本地未提交”的幽灵窗口。
 	// 旧房间清理推迟到 KV 成功之后，KV 失败时新房间回滚、旧房间保持原状。
 	var previousVoiceRoom string
-	// 取消断连宽限清理与成员关系提交放在同一个 cleanupMu 临界区内：
-	// 宽限清理同样在 cleanupMu 下做 live 检查并 dispatch，互斥后才不会出现
-	// 「重连已提交、清理仍执行」误删刚重连成员的竞态。后续注册失败/回滚时
-	// 用 restorePendingCleanup 恢复，避免媒体 participant 残留。
+	// 取消断连宽限清理与成员关系提交放在同一个 cleanupMu 临界区内；同 key 的
+	// 清理已进入 dispatch 时会先等待完成，避免「重连已提交、清理仍执行」误删
+	// 刚重连成员的竞态。后续注册失败/回滚时用 restorePendingCleanup 恢复，
+	// 避免媒体 participant 残留。
 	var cancelledCleanup *pendingCleanup
 	var room *Room
 	var memberList []MemberInfo
@@ -701,7 +708,7 @@ func (h *Hub) OnRoomJoinSFU(c ws.ClientMessenger, data string) (string, error) {
 		})
 	}
 
-	// 断连宽限清理已在成员关系提交的 cleanupMu 临界区内取消（见上），
+	// 断连宽限清理已在成员关系提交的 cleanupMu 临界区内取消/等待完成（见上），
 	// 媒体 participant 得以保留。
 	h.publishRoom(roomKey(req.DomainUUID, req.Room), EventMemberJoined, map[string]interface{}{
 		"room":        req.Room,

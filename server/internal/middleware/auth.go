@@ -87,22 +87,15 @@ func currentAuth() *Auth {
 // tokenVersionCacheTTL 缩短 DB 抖动对每个请求的影响；改密/换角色后最多延迟一个 TTL 生效。
 const tokenVersionCacheTTL = 500 * time.Millisecond
 
-type tokenVersionCacheEntry struct {
-	version uint
-	expires time.Time
-}
+// maxTokenVersionCacheEntries 限制活跃用户缓存上限，防止热点用户无限累积。
+const maxTokenVersionCacheEntries = 4096
 
-var tokenVersionCache = struct {
-	sync.Mutex
-	m map[string]tokenVersionCacheEntry
-}{m: make(map[string]tokenVersionCacheEntry)}
+var tokenVersionCache = pkg.NewTTLCache[string, uint](tokenVersionCacheTTL, maxTokenVersionCacheEntries)
 
 // InvalidateTokenVersion 在改密/改角色后清除 token 版本缓存，
 // 让下一次鉴权立即从 DB 读取最新版本，消除缓存旧值窗口。
 func InvalidateTokenVersion(userUUID string) {
-	tokenVersionCache.Lock()
-	delete(tokenVersionCache.m, userUUID)
-	tokenVersionCache.Unlock()
+	tokenVersionCache.Delete(userUUID)
 }
 
 // SetPermissionChecker 注入权限查询实现（测试缝；生产路径走 Configure）。
@@ -429,26 +422,14 @@ func CORS(origins []string) gin.HandlerFunc {
 
 // cachedTokenVersion 查询 TokenVersion，并做短 TTL 内存缓存避免每次请求都打 DB。
 func cachedTokenVersion(userUUID string) (uint, error) {
-	now := time.Now()
-	tokenVersionCache.Lock()
-	if entry, ok := tokenVersionCache.m[userUUID]; ok && now.Before(entry.expires) {
-		tokenVersionCache.Unlock()
-		return entry.version, nil
+	if version, ok := tokenVersionCache.Get(userUUID); ok {
+		return version, nil
 	}
-	// 惰性清理：读路径顺手淘汰过期条目，避免无界增长（替代后台 ticker goroutine）。
-	for k, entry := range tokenVersionCache.m {
-		if now.After(entry.expires) {
-			delete(tokenVersionCache.m, k)
-		}
-	}
-	tokenVersionCache.Unlock()
 
 	version, err := currentAuth().deps.TokenVersionChecker.GetTokenVersionByUUID(userUUID)
 	if err != nil {
 		return 0, err
 	}
-	tokenVersionCache.Lock()
-	tokenVersionCache.m[userUUID] = tokenVersionCacheEntry{version: version, expires: now.Add(tokenVersionCacheTTL)}
-	tokenVersionCache.Unlock()
+	tokenVersionCache.Set(userUUID, version)
 	return version, nil
 }

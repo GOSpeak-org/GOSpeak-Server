@@ -40,7 +40,15 @@ type MonitorHandler struct {
 	stats      InfraStats
 	dbPath     string
 	cpuSampler *cpuSampler
+
+	collectMu sync.Mutex
+	lastSnap  HealthSnapshot
+	lastAt    time.Time
 }
+
+// healthSnapshotTTL 让多个 SSE 连接与 Prometheus 抓取共享同一份采集结果，
+// 避免每个 admin 标签页每 2s 各跑一次 disk.Usage/DBPing/全量成员统计。
+const healthSnapshotTTL = time.Second
 
 func NewMonitorHandler(signalHub *gpsignal.Hub, cfg *config.Config, stats InfraStats) *MonitorHandler {
 	h := &MonitorHandler{
@@ -154,8 +162,19 @@ type HealthSnapshot struct {
 	AuthStoreBackend string `json:"auth_store_backend"`
 }
 
-// Collect 返回当前健康快照，供 SSE 与 Prometheus 适配器读取。
+// Collect 返回当前健康快照（短 TTL 复用，多个订阅者共享一份采集结果）。
 func (h *MonitorHandler) Collect() HealthSnapshot {
+	h.collectMu.Lock()
+	defer h.collectMu.Unlock()
+	if !h.lastAt.IsZero() && time.Since(h.lastAt) < healthSnapshotTTL {
+		return h.lastSnap
+	}
+	h.lastSnap = h.collectUncached()
+	h.lastAt = time.Now()
+	return h.lastSnap
+}
+
+func (h *MonitorHandler) collectUncached() HealthSnapshot {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 

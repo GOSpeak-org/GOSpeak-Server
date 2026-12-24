@@ -18,13 +18,13 @@ import (
 )
 
 const muteCacheTTL = 5 * time.Second
+const maxMuteCacheEntries = 8192
 const maxMuteReasonRunes = 500
 
 type muteCacheEntry struct {
 	muted    bool
 	mute     *model.Mute
 	identity string
-	expires  time.Time
 }
 
 // MuteChecker 供 middleware 查询禁言状态的接口
@@ -39,17 +39,16 @@ type MuteService struct {
 	expiryMu sync.Mutex
 	expiring map[string]bool
 
-	byIdentity map[string]muteCacheEntry
-	byUserUUID map[string]muteCacheEntry
-	cacheMu    sync.RWMutex
+	byIdentity *pkg.TTLCache[string, muteCacheEntry]
+	byUserUUID *pkg.TTLCache[string, muteCacheEntry]
 }
 
 func NewMuteService(muteRepo *repository.MuteRepository, userRepo *repository.UserRepository) *MuteService {
 	return &MuteService{
 		muteRepo:   muteRepo,
 		userRepo:   userRepo,
-		byIdentity: make(map[string]muteCacheEntry),
-		byUserUUID: make(map[string]muteCacheEntry),
+		byIdentity: pkg.NewTTLCache[string, muteCacheEntry](muteCacheTTL, maxMuteCacheEntries),
+		byUserUUID: pkg.NewTTLCache[string, muteCacheEntry](muteCacheTTL, maxMuteCacheEntries),
 		expiring:   make(map[string]bool),
 	}
 }
@@ -66,17 +65,15 @@ func (s *MuteService) OnRemoteInvalidate(payload interface{}) {
 }
 
 func (s *MuteService) invalidateMute(userUUID string, identity string, publish bool) {
-	s.cacheMu.Lock()
 	if userUUID != "" {
-		if entry, ok := s.byUserUUID[userUUID]; ok && identity == "" {
+		if entry, ok := s.byUserUUID.Get(userUUID); ok && identity == "" {
 			identity = entry.identity
 		}
-		delete(s.byUserUUID, userUUID)
+		s.byUserUUID.Delete(userUUID)
 	}
 	if identity != "" {
-		delete(s.byIdentity, identity)
+		s.byIdentity.Delete(identity)
 	}
-	s.cacheMu.Unlock()
 	if publish && s.bus != nil {
 		payload := events.MuteChangedPayload{UserUUID: userUUID, Identity: identity}
 		if err := s.bus.PublishInternal(context.Background(), events.EventMuteChanged, payload); err != nil {
@@ -87,13 +84,9 @@ func (s *MuteService) invalidateMute(userUUID string, identity string, publish b
 
 // IsMuted 检查用户是否被禁言
 func (s *MuteService) IsMuted(userUUID string) (bool, *model.Mute, error) {
-	s.cacheMu.RLock()
-	if entry, ok := s.byUserUUID[userUUID]; ok && time.Now().Before(entry.expires) {
-		muted, mute := entry.muted, entry.mute
-		s.cacheMu.RUnlock()
-		return muted, mute, nil
+	if entry, ok := s.byUserUUID.Get(userUUID); ok {
+		return entry.muted, entry.mute, nil
 	}
-	s.cacheMu.RUnlock()
 
 	mute, err := s.muteRepo.GetByUserUUID(userUUID)
 	if err != nil {
@@ -122,15 +115,11 @@ func (s *MuteService) IsMuted(userUUID string) (bool, *model.Mute, error) {
 
 // IsMutedByIdentity 通过 identity（用户名）检查禁言状态
 func (s *MuteService) IsMutedByIdentity(identity string) (bool, *model.Mute, error) {
-	s.cacheMu.RLock()
-	if entry, ok := s.byIdentity[identity]; ok && time.Now().Before(entry.expires) {
+	if entry, ok := s.byIdentity.Get(identity); ok {
 		if !entry.muted || entry.mute != nil {
-			muted, mute := entry.muted, entry.mute
-			s.cacheMu.RUnlock()
-			return muted, mute, nil
+			return entry.muted, entry.mute, nil
 		}
 	}
-	s.cacheMu.RUnlock()
 	user, err := s.userRepo.GetByName(identity)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
@@ -156,20 +145,17 @@ func (s *MuteService) IsMutedBatch(identities []string) (map[string]bool, error)
 	if len(identities) == 0 {
 		return result, nil
 	}
-	now := time.Now()
 	pending := make([]string, 0, len(identities))
-	s.cacheMu.RLock()
 	for _, identity := range identities {
 		if identity == "" {
 			continue
 		}
-		if entry, ok := s.byIdentity[identity]; ok && now.Before(entry.expires) {
+		if entry, ok := s.byIdentity.Get(identity); ok {
 			result[identity] = entry.muted
 			continue
 		}
 		pending = append(pending, identity)
 	}
-	s.cacheMu.RUnlock()
 	if len(pending) == 0 {
 		return result, nil
 	}
@@ -199,28 +185,24 @@ func (s *MuteService) IsMutedBatch(identities []string) (map[string]bool, error)
 	if err != nil {
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
-	s.cacheMu.Lock()
 	for identity, uuid := range uuidByIdentity {
 		isMuted := muted[uuid]
 		result[identity] = isMuted
 		// 只缓存 identity 维度：byUserUUID 缓存项不带完整 mute 记录，
 		// 写进去会让 IsMuted 返回「已禁言但 mute 为 nil」。
-		s.byIdentity[identity] = muteCacheEntry{muted: isMuted, identity: identity, expires: now.Add(muteCacheTTL)}
+		s.byIdentity.Set(identity, muteCacheEntry{muted: isMuted, identity: identity})
 	}
-	s.cacheMu.Unlock()
 	return result, nil
 }
 
 func (s *MuteService) cacheMute(userUUID string, identity string, muted bool, mute *model.Mute) {
-	entry := muteCacheEntry{muted: muted, mute: mute, identity: identity, expires: time.Now().Add(muteCacheTTL)}
-	s.cacheMu.Lock()
+	entry := muteCacheEntry{muted: muted, mute: mute, identity: identity}
 	if userUUID != "" {
-		s.byUserUUID[userUUID] = entry
+		s.byUserUUID.Set(userUUID, entry)
 	}
 	if identity != "" {
-		s.byIdentity[identity] = entry
+		s.byIdentity.Set(identity, entry)
 	}
-	s.cacheMu.Unlock()
 }
 
 // MuteUser 禁言用户（按 user_uuid）
@@ -274,11 +256,9 @@ func (s *MuteService) UnmuteUser(userUUID string) error {
 		return pkg.NewAppError(pkg.INTERNAL_ERROR)
 	}
 	identity := ""
-	s.cacheMu.RLock()
-	if entry, ok := s.byUserUUID[userUUID]; ok {
+	if entry, ok := s.byUserUUID.Get(userUUID); ok {
 		identity = entry.identity
 	}
-	s.cacheMu.RUnlock()
 	if identity == "" {
 		if user, userErr := s.userRepo.GetByUUID(userUUID); userErr == nil && user != nil {
 			identity = user.Name

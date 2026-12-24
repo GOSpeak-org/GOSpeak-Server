@@ -15,12 +15,13 @@ const (
 	typingBroadcastInterval = 2 * time.Second
 	// typingStaleAfter：超过 30s 没有任何上报（例如浏览器崩溃）就回收状态。
 	typingStaleAfter = 30 * time.Second
+	// maxTypingCacheEntries 覆盖 30s 窗口内的活跃输入者，防止状态无界累积。
+	maxTypingCacheEntries = 16384
 )
 
 type typingEntry struct {
 	active   bool
 	lastSent time.Time
-	lastSeen time.Time
 }
 
 // OnTyping 处理文字房「正在输入」上报并广播给同房间成员。
@@ -86,20 +87,10 @@ func (h *Hub) OnTyping(c ws.ClientMessenger, data string) {
 	stateKey := key + ":" + identity
 
 	h.typingMu.Lock()
-	if h.typing == nil {
-		h.typing = make(map[string]*typingEntry)
-	}
-	for k, entry := range h.typing {
-		if now.Sub(entry.lastSeen) > typingStaleAfter {
-			delete(h.typing, k)
-		}
-	}
-	entry := h.typing[stateKey]
+	entry, _ := h.typing.Get(stateKey)
 	if entry == nil {
 		entry = &typingEntry{}
-		h.typing[stateKey] = entry
 	}
-	entry.lastSeen = now
 
 	broadcast := false
 	if req.Typing {
@@ -115,6 +106,8 @@ func (h *Hub) OnTyping(c ws.ClientMessenger, data string) {
 		entry.lastSent = now
 		broadcast = true
 	}
+	// 每次上报续期 30s TTL（也覆盖被节流而未广播的心跳）。
+	h.typing.Set(stateKey, entry)
 	h.typingMu.Unlock()
 
 	if broadcast {

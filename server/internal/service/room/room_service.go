@@ -167,6 +167,15 @@ func (s *RoomService) GetByUUID(uuid string) (*model.Room, error) {
 	return room, nil
 }
 
+// GetByUUIDs 批量按 UUID 查询房间，返回 uuid → *model.Room。
+func (s *RoomService) GetByUUIDs(uuids []string) (map[string]*model.Room, error) {
+	rooms, err := s.roomRepo.GetByUUIDs(uuids)
+	if err != nil {
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+	}
+	return rooms, nil
+}
+
 // GetByName 按名称查询房间。
 func (s *RoomService) GetByName(name string) (*model.Room, error) {
 	room, err := s.roomRepo.GetByName(name)

@@ -17,6 +17,7 @@ type ConfigResolver func() (*config.Config, error)
 type DynamicProvider struct {
 	resolve           ConfigResolver
 	mu                sync.RWMutex
+	resolveMu         sync.Mutex // 串行化 TTL 过期后的配置刷新，合并并发未命中
 	cachedFingerprint string
 	cachedProvider    sfu.Provider
 	cachedConfig      *cachedConfig
@@ -54,25 +55,35 @@ func fingerprint(cfg *config.Config) string {
 	return strings.Join(fields, "|")
 }
 
-// resolveCached 每次仍执行 resolve（缓冲 provider 配置解析），但当 fingerprint 在 TTL 内
-// 未变化时复用已解析的 cfg，避免热路径频繁重建 provider 与缓存写入。resolve 失败时：
-// 有未过期的旧缓存则继续用旧配置（热路径不全挂），否则透传错误。
-func (p *DynamicProvider) resolveCached() (*config.Config, string, error) {
+// freshCachedConfig 返回仍在 TTL 内的缓存快照；nil 表示需要刷新。
+func (p *DynamicProvider) freshCachedConfig() *cachedConfig {
 	p.mu.RLock()
 	cc := p.cachedConfig
 	p.mu.RUnlock()
+	if cc == nil || time.Since(cc.storedAt) >= configCacheTTL {
+		return nil
+	}
+	return cc
+}
+
+// resolveCached 在 TTL 内直接返回已解析的 cfg，不触发 resolve（避免热路径放大到 DB）；
+// TTL 过期后由 resolveMu 合并并发刷新。resolve 失败透传错误，由调用方按既有策略降级。
+func (p *DynamicProvider) resolveCached() (*config.Config, string, error) {
+	if cc := p.freshCachedConfig(); cc != nil {
+		return cc.cfg, cc.fp, nil
+	}
+
+	p.resolveMu.Lock()
+	defer p.resolveMu.Unlock()
+	if cc := p.freshCachedConfig(); cc != nil {
+		return cc.cfg, cc.fp, nil
+	}
 
 	cfg, err := p.resolve()
 	if err != nil {
-		if cc != nil && time.Since(cc.storedAt) < configCacheTTL {
-			return cc.cfg, cc.fp, nil
-		}
 		return nil, "", err
 	}
 	fp := fingerprint(cfg)
-	if cc != nil && fp == cc.fp && time.Since(cc.storedAt) < configCacheTTL {
-		return cc.cfg, cc.fp, nil
-	}
 	p.mu.Lock()
 	p.cachedConfig = &cachedConfig{cfg: cfg, fp: fp, storedAt: time.Now()}
 	p.mu.Unlock()

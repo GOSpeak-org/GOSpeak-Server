@@ -110,7 +110,7 @@ func TestDisconnectGrace_CleanupAndRejoinAreSerialized(t *testing.T) {
 		joinDone <- time.Now()
 	}()
 
-	// dispatch 进行中：重连提交必须被 cleanupMu 挡住，不能在清理之前完成。
+	// dispatch 进行中：同 key 的重连提交必须等待清理完成，不能在清理之前完成。
 	select {
 	case <-joinDone:
 		t.Fatal("room:join committed while grace cleanup was dispatching; rejoin must be serialized with cleanup")

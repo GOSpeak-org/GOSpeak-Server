@@ -57,7 +57,7 @@ func OpenAuthStore(cfg AuthStoreConfig) (*AuthStore, error) {
 		}
 		own = true
 	}
-	js, err := nc.JetStream()
+	js, err := nc.JetStream(nats.MaxWait(jetStreamMaxWait))
 	if err != nil {
 		if own {
 			nc.Close()

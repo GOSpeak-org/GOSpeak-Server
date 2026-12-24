@@ -128,6 +128,12 @@ func (s *ConversationService) List(identity string, limit int) ([]ConversationDT
 	if identity == "" {
 		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "identity required")
 	}
+	if limit <= 0 {
+		limit = DefaultListLimit
+	}
+	if limit > MaxListLimit {
+		limit = MaxListLimit
+	}
 	rows, err := s.convRepo.ListByIdentity(identity, limit)
 	if err != nil {
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())

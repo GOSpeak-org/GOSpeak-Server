@@ -18,10 +18,10 @@ type Room struct {
 	Type          string `gorm:"size:16;not null;default:voice;index" json:"type"`
 	CreatedBy     string `gorm:"index;size:64" json:"created_by"`
 	// DomainUUID 归属的语音域 CUID2，不允许为空。
-	DomainUUID string    `gorm:"size:32;uniqueIndex:idx_room_domain_name,priority:2;not null" json:"domain_uuid"`
+	DomainUUID string    `gorm:"size:32;uniqueIndex:idx_room_domain_name,priority:2;index:idx_room_domain_created,priority:1;not null" json:"domain_uuid"`
 	GroupUUID  string    `gorm:"size:36;index" json:"group_uuid"`
 	SortOrder  int       `gorm:"not null;default:0" json:"sort_order"`
-	CreatedAt  time.Time `json:"created_at"`
+	CreatedAt  time.Time `gorm:"index:idx_room_domain_created,priority:2" json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 

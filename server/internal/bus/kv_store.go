@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -85,7 +86,7 @@ func OpenStateStore(cfg StateStoreConfig) (*StateStore, error) {
 		own = true
 	}
 
-	js, err := nc.JetStream()
+	js, err := nc.JetStream(nats.MaxWait(jetStreamMaxWait))
 	if err != nil {
 		if own {
 			nc.Close()
@@ -123,7 +124,7 @@ func openOrCreateKV(js nats.JetStreamContext, bucket string) (nats.KeyValue, err
 }
 
 // kvDo 将不支持 ctx 的旧版 NATS KV 操作包到 goroutine，调用方按 ctx 超时返回。
-// 底层 NATS 请求仍由库内请求超时兜底，不会永久泄漏 goroutine。
+// 底层 NATS 请求由 jetStreamMaxWait 兜底（见 queue.go），不会永久泄漏 goroutine。
 func kvDo(ctx context.Context, fn func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- fn() }()
@@ -183,6 +184,41 @@ func (s *StateStore) GetRoomMembers(ctx context.Context, room string) (RoomMembe
 		snap.Members = []MemberRecord{}
 	}
 	return snap, nil
+}
+
+// GetRoomMembersBatch 有界并发读取多个房间的成员快照，供房间列表一次取全，
+// 避免每个房间各自排队一次 KV 请求的延迟叠加。单房读取失败按缺失处理。
+func (s *StateStore) GetRoomMembersBatch(ctx context.Context, rooms []string) (map[string]RoomMembersSnapshot, error) {
+	out := make(map[string]RoomMembersSnapshot, len(rooms))
+	if len(rooms) == 0 {
+		return out, nil
+	}
+	type result struct {
+		room string
+		snap RoomMembersSnapshot
+	}
+	results := make(chan result, len(rooms))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for _, room := range rooms {
+		room := room
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			snap, err := s.GetRoomMembers(ctx, room)
+			if err == nil {
+				results <- result{room: room, snap: snap}
+			}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	for r := range results {
+		out[r.room] = r.snap
+	}
+	return out, nil
 }
 
 // GetRoomMembersRev 返回 membership 快照及其 NATS KV revision，供乐观锁合并使用。
@@ -286,6 +322,7 @@ func (s *StateStore) ListRoomNames(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	out := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
 	for _, k := range keys {
 		name := ""
 		switch {
@@ -298,16 +335,11 @@ func (s *StateStore) ListRoomNames(ctx context.Context) ([]string, error) {
 			continue
 		}
 		name = desanitizeKey(name)
-		duplicate := false
-		for _, existing := range out {
-			if existing == name {
-				duplicate = true
-				break
-			}
+		if _, ok := seen[name]; ok {
+			continue
 		}
-		if !duplicate {
-			out = append(out, name)
-		}
+		seen[name] = struct{}{}
+		out = append(out, name)
 	}
 	return out, nil
 }

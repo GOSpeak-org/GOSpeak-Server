@@ -145,10 +145,10 @@ func TestMuteService_CacheHitAvoidsUserLookup(t *testing.T) {
 	}
 
 	svc.invalidateMute("user-42", "alice", false)
-	if _, ok := svc.byIdentity["alice"]; ok {
+	if _, ok := svc.byIdentity.Get("alice"); ok {
 		t.Fatal("expected identity cache entry to be removed")
 	}
-	if _, ok := svc.byUserUUID["user-42"]; ok {
+	if _, ok := svc.byUserUUID.Get("user-42"); ok {
 		t.Fatal("expected user id cache entry to be removed")
 	}
 }

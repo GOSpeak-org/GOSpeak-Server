@@ -34,6 +34,8 @@ const (
 	// domainMemberCacheTTL 控制 Worker 从读副本/缓存读取成员关系的最大陈旧窗口。
 	// 踢人/退出/删除等变更会立即发布 NATS 失效，缓存只是分区降级兜底。
 	domainMemberCacheTTL = 30 * time.Second
+	// maxDomainMemberCacheEntries 限制成员缓存条目数，防止（域,用户）组合无限累积。
+	maxDomainMemberCacheEntries = 8192
 )
 
 type DomainService struct {
@@ -41,8 +43,8 @@ type DomainService struct {
 	roleRepo   *repository.DomainRoleRepository
 	bus        events.CacheBus
 
-	memberCache   map[string]domainMemberCacheEntry
-	memberCacheMu sync.RWMutex
+	memberCache *pkg.TTLCache[string, bool]
+	policyMu    sync.RWMutex // 保护 authEnforcer / policyStale
 
 	authEnforcer *casbin.SyncedEnforcer
 	policyStale  bool
@@ -57,11 +59,6 @@ func (s *DomainService) OnMemberAdded(domainUUID, userUUID string) {
 	s.notifyPolicyChanged(domainUUID)
 }
 
-type domainMemberCacheEntry struct {
-	ok      bool
-	expires time.Time
-}
-
 func NewDomainService(domainRepo *repository.DomainRepository, roleRepo *repository.DomainRoleRepository, inviteCreator *InviteService, adapter casbinpersist.Adapter) (*DomainService, error) {
 	enforcer, err := newDomainEnforcer(adapter)
 	if err != nil {
@@ -71,7 +68,7 @@ func NewDomainService(domainRepo *repository.DomainRepository, roleRepo *reposit
 		inviteCreator: inviteCreator,
 		domainRepo:    domainRepo,
 		roleRepo:      roleRepo,
-		memberCache:   make(map[string]domainMemberCacheEntry),
+		memberCache:   pkg.NewTTLCache[string, bool](domainMemberCacheTTL, maxDomainMemberCacheEntries),
 		authEnforcer:  enforcer,
 	}, nil
 }
@@ -109,20 +106,14 @@ func domainCacheKey(domainUUID, userUUID string) string {
 
 // invalidateMembership 清理本地成员缓存，并可选广播 NATS 失效事件。
 func (s *DomainService) invalidateMembership(domainUUID, userUUID string, publish bool) {
-	s.memberCacheMu.Lock()
 	if domainUUID != "" && userUUID != "" {
-		delete(s.memberCache, domainCacheKey(domainUUID, userUUID))
+		s.memberCache.Delete(domainCacheKey(domainUUID, userUUID))
 	} else if domainUUID != "" {
 		prefix := domainUUID + "|"
-		for key := range s.memberCache {
-			if strings.HasPrefix(key, prefix) {
-				delete(s.memberCache, key)
-			}
-		}
+		s.memberCache.DeleteWhere(func(key string) bool { return strings.HasPrefix(key, prefix) })
 	} else {
-		s.memberCache = make(map[string]domainMemberCacheEntry)
+		s.memberCache.Clear()
 	}
-	s.memberCacheMu.Unlock()
 
 	if publish && s.bus != nil {
 		payload := events.DomainMembershipChangedPayload{DomainUUID: domainUUID, UserUUID: userUUID}
@@ -287,22 +278,16 @@ func (s *DomainService) ListUserDomainDetails(userUUID string) ([]model.DomainDe
 
 func (s *DomainService) IsMember(domainUUID, userUUID string) bool {
 	key := domainCacheKey(domainUUID, userUUID)
-	s.memberCacheMu.RLock()
-	if entry, ok := s.memberCache[key]; ok && time.Now().Before(entry.expires) {
-		ok := entry.ok
-		s.memberCacheMu.RUnlock()
+	if ok, hit := s.memberCache.Get(key); hit {
 		return ok
 	}
-	s.memberCacheMu.RUnlock()
 
 	_, err := s.domainRepo.GetMember(domainUUID, userUUID)
 	isMember := err == nil
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false
 	}
-	s.memberCacheMu.Lock()
-	s.memberCache[key] = domainMemberCacheEntry{ok: isMember, expires: time.Now().Add(domainMemberCacheTTL)}
-	s.memberCacheMu.Unlock()
+	s.memberCache.Set(key, isMember)
 	return isMember
 }
 
@@ -371,10 +356,10 @@ func (s *DomainService) HasDomainPermission(domainUUID, userUUID, permCode strin
 	if domainUUID == "" || userUUID == "" || permCode == "" {
 		return false
 	}
-	s.memberCacheMu.RLock()
+	s.policyMu.RLock()
 	enforcer := s.authEnforcer
 	stale := s.policyStale
-	s.memberCacheMu.RUnlock()
+	s.policyMu.RUnlock()
 	if stale || enforcer == nil {
 		return false
 	}
@@ -383,25 +368,25 @@ func (s *DomainService) HasDomainPermission(domainUUID, userUUID, permCode strin
 }
 
 func (s *DomainService) ReloadPolicy() error {
-	s.memberCacheMu.RLock()
+	s.policyMu.RLock()
 	enforcer := s.authEnforcer
-	s.memberCacheMu.RUnlock()
+	s.policyMu.RUnlock()
 	if enforcer == nil {
-		s.memberCacheMu.Lock()
+		s.policyMu.Lock()
 		s.policyStale = true
-		s.memberCacheMu.Unlock()
+		s.policyMu.Unlock()
 		return pkg.NewAppError(pkg.INTERNAL_ERROR, "domain policy enforcer not initialized")
 	}
 	if err := enforcer.LoadPolicy(); err != nil {
 		log.Printf("[Domain] casbin policy reload failed: %v", err)
-		s.memberCacheMu.Lock()
+		s.policyMu.Lock()
 		s.policyStale = true
-		s.memberCacheMu.Unlock()
+		s.policyMu.Unlock()
 		return err
 	}
-	s.memberCacheMu.Lock()
+	s.policyMu.Lock()
 	s.policyStale = false
-	s.memberCacheMu.Unlock()
+	s.policyMu.Unlock()
 	return nil
 }
 

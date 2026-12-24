@@ -6,6 +6,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"hash/fnv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,15 @@ type messageNonceKey struct {
 type messageNonceReservation struct {
 	dto       *MessageDTO
 	expiresAt time.Time
+}
+
+// nonceLockShards 将消息 nonce 的检查+占位锁按 key 分片；原先一把全局锁会把
+// 所有带 nonce 的发送串行在 DB 查询延迟上。分片后只序列化同一 key 的并发重试。
+const nonceLockShards = 64
+
+type nonceShard struct {
+	mu           sync.Mutex
+	reservations map[messageNonceKey]messageNonceReservation
 }
 
 // MessageDTO 与 MessageActor 下沉到 internal/pkg/message，signal 层不再反向依赖 service。
@@ -92,28 +102,26 @@ type userByName interface {
 
 // MessageService provides text message operations with broadcast-first semantics.
 type MessageService struct {
-	msgRepo           *repository.MessageRepository
-	roomRepo          roomByUUID
-	domainChecker     DomainMemberChecker
-	userRepo          userByName
-	bus               MessageEventBus
-	queue             MessageJobQueue
-	nonceMu           sync.Mutex
-	nonceReservations map[messageNonceKey]messageNonceReservation
-	readCursorRepo    *repository.RoomReadCursorRepository
-	syncWriteAllowed  bool
+	msgRepo          *repository.MessageRepository
+	roomRepo         roomByUUID
+	domainChecker    DomainMemberChecker
+	userRepo         userByName
+	bus              MessageEventBus
+	queue            MessageJobQueue
+	nonceShards      [nonceLockShards]nonceShard
+	readCursorRepo   *repository.RoomReadCursorRepository
+	syncWriteAllowed bool
 }
 
 // NewMessageService creates a MessageService.
 // Room repo is required; userRepo 可选（昵称展示），bus/queue 经 setter 延迟绑定。
 func NewMessageService(msgRepo *repository.MessageRepository, roomRepo roomByUUID, domainChecker DomainMemberChecker, userRepo userByName) *MessageService {
 	return &MessageService{
-		msgRepo:           msgRepo,
-		roomRepo:          roomRepo,
-		domainChecker:     domainChecker,
-		userRepo:          userRepo,
-		nonceReservations: make(map[messageNonceKey]messageNonceReservation),
-		syncWriteAllowed:  true,
+		msgRepo:          msgRepo,
+		roomRepo:         roomRepo,
+		domainChecker:    domainChecker,
+		userRepo:         userRepo,
+		syncWriteAllowed: true,
 	}
 }
 
@@ -330,28 +338,29 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 		key := messageNonceKey{roomUUID: roomUUID, authorUUID: actor.UserUUID, clientNonce: clientNonce}
 		// DB 查询与占位检查必须在同一把锁下：否则 job 恰好在两次检查之间
 		// 落库并释放占位时，重试会穿过窗口再发一条。
-		s.nonceMu.Lock()
+		shard := s.nonceShardFor(key)
+		shard.mu.Lock()
 		existing, findErr := s.msgRepo.GetByRoomAndNonce(roomUUID, actor.UserUUID, clientNonce)
 		if findErr == nil && existing != nil {
-			s.nonceMu.Unlock()
+			shard.mu.Unlock()
 			return s.dtoFromPersisted(existing), nil
 		}
-		if res, ok := s.nonceReservations[key]; ok {
+		if res, ok := shard.reservations[key]; ok {
 			if now.Before(res.expiresAt) {
-				s.nonceMu.Unlock()
+				shard.mu.Unlock()
 				return cloneMessageDTO(res.dto), nil
 			}
-			delete(s.nonceReservations, key)
+			delete(shard.reservations, key)
 		}
 		buildDTO()
-		if s.nonceReservations == nil {
-			s.nonceReservations = make(map[messageNonceKey]messageNonceReservation)
+		if shard.reservations == nil {
+			shard.reservations = make(map[messageNonceKey]messageNonceReservation)
 		}
-		s.nonceReservations[key] = messageNonceReservation{
+		shard.reservations[key] = messageNonceReservation{
 			dto:       cloneMessageDTO(dto),
 			expiresAt: now.Add(nonceReservationTTL),
 		}
-		s.nonceMu.Unlock()
+		shard.mu.Unlock()
 	} else {
 		buildDTO()
 	}
@@ -449,12 +458,24 @@ func (s *MessageService) releaseNonceReservation(roomUUID, authorUUID, clientNon
 	if clientNonce == "" {
 		return
 	}
-	s.nonceMu.Lock()
-	defer s.nonceMu.Unlock()
 	key := messageNonceKey{roomUUID: roomUUID, authorUUID: authorUUID, clientNonce: clientNonce}
-	if res, ok := s.nonceReservations[key]; ok && res.dto != nil && res.dto.UUID == msgUUID {
-		delete(s.nonceReservations, key)
+	shard := s.nonceShardFor(key)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	if res, ok := shard.reservations[key]; ok && res.dto != nil && res.dto.UUID == msgUUID {
+		delete(shard.reservations, key)
 	}
+}
+
+// nonceShardFor 按 nonce key 的 FNV 哈希选一个分片。
+func (s *MessageService) nonceShardFor(key messageNonceKey) *nonceShard {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key.roomUUID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(key.authorUUID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(key.clientNonce))
+	return &s.nonceShards[h.Sum32()%nonceLockShards]
 }
 
 // MarkRoomRead 推进「用户 × 房间」的已读游标（跨端未读同步）。

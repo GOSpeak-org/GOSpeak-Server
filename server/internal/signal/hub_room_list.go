@@ -153,7 +153,13 @@ func (h *Hub) getMergedRoomsScoped(domainUUID string, platformOnly bool) []RoomI
 				if _, ok := dbRooms[name]; ok {
 					// already present; still refresh members/count from merge
 					info := dbRooms[name]
-					merged := h.GetRoomMembersMerged(name)
+					var merged []MemberInfo
+					if snap, ok := localSnaps[name]; ok {
+						// 本地活跃房间已经有批量快照，别再重复打一次 KV。
+						merged = h.mergeMemberSnapshot(name, snap)
+					} else {
+						merged = h.GetRoomMembersMerged(name)
+					}
 					info.Members = h.enrichMembers(merged)
 					info.Count = len(merged)
 					dbRooms[name] = info
@@ -176,8 +182,15 @@ func (h *Hub) getMergedRoomsScoped(domainUUID string, platformOnly bool) []RoomI
 					}
 				}
 			}
-			for _, name := range remoteNames {
-				info := h.roomInfoLocked(name)
+			// 一次性持有读锁快照全部房间信息，避免每个远端房间各取一次锁。
+			h.mu.RLock()
+			remoteInfos := make([]RoomInfo, len(remoteNames))
+			for i, name := range remoteNames {
+				remoteInfos[i] = h.roomInfoLocked(name)
+			}
+			h.mu.RUnlock()
+			for i, name := range remoteNames {
+				info := remoteInfos[i]
 				if meta, metaErr := h.getRoomMeta(name); metaErr == nil && meta.Name != "" {
 					if info.Name == "" {
 						info.Name = meta.Name

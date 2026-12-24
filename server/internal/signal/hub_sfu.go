@@ -6,7 +6,6 @@ import (
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/sfu"
-	"GOSpeak/internal/ws"
 	"errors"
 	"time"
 )
@@ -153,12 +152,9 @@ func (h *Hub) clearLocalRoomsForSFUSwitch() {
 			delete(room.Speaking, identity)
 			delete(room.MicMuted, identity)
 			if h.fanout != nil {
-				h.fanout.ForEach(roomName, func(conn ws.ClientMessenger) bool {
-					if conn != nil && conn.ID() == sid {
-						h.fanout.Leave(roomName, conn.ID())
-					}
-					return true
-				})
+				if h.fanout.GetClient(sid) != nil {
+					h.fanout.Leave(roomName, sid)
+				}
 			}
 		}
 		roomsToDelete = append(roomsToDelete, roomName)

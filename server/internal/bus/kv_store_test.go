@@ -117,6 +117,45 @@ func TestMembershipKV_ChineseRoomName(t *testing.T) {
 	}
 }
 
+func TestStateStore_GetRoomMembersBatch(t *testing.T) {
+	es, err := StartEmbeddedServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(es.Shutdown)
+	store, err := OpenStateStore(StateStoreConfig{URL: es.ClientURL(), Prefix: "gospeak_test_batch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+	for _, room := range []string{"batch-a", "batch-b"} {
+		snap := RoomMembersSnapshot{
+			Room:    room,
+			Members: []MemberRecord{{Room: room, Identity: room, InstanceID: "i1"}},
+		}
+		if err := store.PutRoomMembers(ctx, snap); err != nil {
+			t.Fatalf("PutRoomMembers(%s): %v", room, err)
+		}
+	}
+
+	got, err := store.GetRoomMembersBatch(ctx, []string{"batch-a", "batch-b", "missing", "batch-a"})
+	if err != nil {
+		t.Fatalf("GetRoomMembersBatch: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("batch result len = %d, want 2: %+v", len(got), got)
+	}
+	if got["batch-a"].Members[0].Identity != "batch-a" || got["batch-b"].Members[0].Identity != "batch-b" {
+		t.Fatalf("unexpected batch result: %+v", got)
+	}
+	empty, err := store.GetRoomMembersBatch(ctx, nil)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty batch = (%v, %v), want non-nil empty map", empty, err)
+	}
+}
+
 func TestMembershipKV_PutGet(t *testing.T) {
 	es, err := StartEmbeddedServer()
 	if err != nil {
