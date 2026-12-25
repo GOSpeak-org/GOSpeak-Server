@@ -16,7 +16,7 @@ updates:
       - "dependencies"
       - "backend"
     commit-message:
-      prefix: "deps"
+      prefix: "chore"
       include: "scope"
     groups:
       go:
