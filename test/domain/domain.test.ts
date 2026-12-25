@@ -96,7 +96,7 @@ describe("domain module", () => {
 			token: owner.access_token,
 			body: { domain_uuid: domain.uuid },
 		});
-		expect(afterDelete.code).toBe(1013);
+		expect(afterDelete.code).toBe(3001);
 	});
 
 	it("lists public and my domains", async () => {

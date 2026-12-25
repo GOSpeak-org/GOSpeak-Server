@@ -18,7 +18,7 @@ runs:
         run_install: false
     - uses: actions/setup-node@v6
       with:
-        node-version: 22
+        node-version: 24
         # 不装依赖时跳过 pnpm 缓存：此时 store 目录不会被创建，
         # setup-node 的 post 步骤保存缓存会报 "Path(s) ... do(es) not exist"。
         cache: ${{ inputs.install == 'true' && 'pnpm' || '' }}

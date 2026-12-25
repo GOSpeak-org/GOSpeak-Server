@@ -14,7 +14,7 @@ GOSpeak 实时音视频平台的部署文档。覆盖本地开发、Docker 部�
 | 组件 | 版本 | 用途 |
 |------|------|------|
 | Go | 1.27.4+ | 后端编译 (需要 CGO, 因 SQLite) |
-| Node.js | 22+ | 前端构建 (Vite) |
+| Node.js | 24+ | 前端构建 (Vite) |
 | pnpm | 10+ | monorepo 包管理 |
 | Docker | 24+ | 容器化部署 |
 | Docker Compose | v2 | 多服务编排 |

@@ -146,10 +146,6 @@ func RequireDomainMember() gin.HandlerFunc {
 	return requireDomainMember(true, false)
 }
 
-func RequireDomainMemberIfProvided() gin.HandlerFunc {
-	return requireDomainMember(false, false)
-}
-
 func RequirePlatformAdminOrDomainMember() gin.HandlerFunc {
 	return requireDomainMember(true, true)
 }

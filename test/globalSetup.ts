@@ -18,6 +18,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 
+import { api, assertSuccess, getAdminToken } from "./helpers/api";
+
 const setupDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(setupDir, "..");
 const serverDir = join(repoRoot, "server");
@@ -135,6 +137,29 @@ function logTail(logFile: string, maxLines = 40): string {
 	return lines.slice(-maxLines).join("\n");
 }
 
+/**
+ * 集成套件里各模块都以普通用户身份自建域（验证成员/房间/邀请等业务），
+ * 而生产默认策略已从 user 角色收回 domain:create（仅 admin 默认持有，
+ * 需要时由管理员显式授予）。这里通过管理接口显式补齐该权限，复用真实
+ * 的角色授权路径，既保持被测服务与生产策略一致，也不把测试用户提升为 admin
+ * （其它用例仍依赖普通用户缺少 sfu:manage / mute:manage 等权限）。
+ */
+async function grantDomainCreateToUserRole(): Promise<void> {
+	const adminToken = await getAdminToken();
+	const current = await api<{ permissions: string[] }>(
+		"/api/v1/permission/role",
+		{ token: adminToken, body: { role: "user" } },
+	);
+	const codes = assertSuccess(current).permissions;
+	if (codes.includes("domain:create")) return;
+	assertSuccess(
+		await api("/api/v1/permission/sync", {
+			token: adminToken,
+			body: { role: "user", permissions: [...codes, "domain:create"] },
+		}),
+	);
+}
+
 export default async function setup(): Promise<() => Promise<void>> {
 	mkdirSync(runtimeDir, { recursive: true });
 
@@ -144,6 +169,7 @@ export default async function setup(): Promise<() => Promise<void>> {
 			serverInfoPath,
 			JSON.stringify({ url: externalUrl.replace(/\/$/, "") }, null, 2),
 		);
+		await grantDomainCreateToUserRole();
 		return async () => rmSync(runtimeDir, { recursive: true, force: true });
 	}
 
@@ -229,6 +255,15 @@ export default async function setup(): Promise<() => Promise<void>> {
 		throw error;
 	}
 	console.log(`[integration] server ready at http://127.0.0.1:${port}`);
+
+	try {
+		await grantDomainCreateToUserRole();
+	} catch (error) {
+		await stopServer(child);
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(serverInfoPath, { force: true });
+		throw error;
+	}
 
 	return async () => {
 		await stopServer(child);

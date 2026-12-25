@@ -75,17 +75,15 @@ func SetPermissionChecker(c permissionChecker) {
 
 // gin context key 常量：仅通过下方 accessor 读取，禁止在包外散落魔法字符串。
 const (
-	ctxKeyUsername    = "username"
-	ctxKeyDisplayName = "display_name"
-	ctxKeyUserUUID    = "user_uuid"
-	ctxKeyRole        = "role"
-	ctxKeyClaims      = "claims"
-	ctxKeyAuthType    = "auth_type"
+	ctxKeyUsername = "username"
+	ctxKeyUserUUID = "user_uuid"
+	ctxKeyRole     = "role"
+	ctxKeyClaims   = "claims"
+	ctxKeyAuthType = "auth_type"
 )
 
 func setClaimsContext(c *gin.Context, claims *pkg.Claims) {
 	c.Set(ctxKeyUsername, claims.Username)
-	c.Set(ctxKeyDisplayName, claims.DisplayName)
 	c.Set(ctxKeyUserUUID, claims.UserUUID)
 	c.Set(ctxKeyRole, claims.Role)
 	c.Set(ctxKeyClaims, claims)
@@ -117,13 +115,6 @@ func CurrentUserUUID(c *gin.Context) string {
 		return claims.UserUUID
 	}
 	return c.GetString(ctxKeyUserUUID)
-}
-
-func CurrentDisplayName(c *gin.Context) string {
-	if claims := CurrentUser(c); claims != nil {
-		return claims.DisplayName
-	}
-	return c.GetString(ctxKeyDisplayName)
 }
 
 func CurrentRole(c *gin.Context) string {
