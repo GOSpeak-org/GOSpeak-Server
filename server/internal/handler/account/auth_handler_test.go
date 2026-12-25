@@ -2,6 +2,7 @@ package account
 
 import (
 	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +54,7 @@ func TestAuthHandler_Register_RejectsBotPrefixCaseInsensitive(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if code := shared.IntCode(resp["code"]); code != 1012 {
+		if code := sharedtest.IntCode(resp["code"]); code != 1012 {
 			t.Fatalf("username %q: expected code 1012, got %d", name, code)
 		}
 	}
@@ -98,7 +99,7 @@ func TestAuthHandler_Login_SetsHttpOnlyCookies(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d", code)
 	}
 	if data, ok := resp["data"].(map[string]interface{}); !ok {
@@ -169,7 +170,7 @@ func TestAuthHandler_GetRefreshToken_ReadsRefreshCookie(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0 from refresh cookie, got %d: %s", code, rec.Body.String())
 	}
 	if data, ok := resp["data"].(map[string]interface{}); !ok {
@@ -257,7 +258,7 @@ func TestAuthHandler_Logout_RevokesRefreshTokenFromCookie(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	if revoked, _ := authstate.IsBlacklistedErr(refreshClaims.ID); !revoked {

@@ -1,7 +1,6 @@
 package chat
 
 import (
-	svcevents "GOSpeak/internal/service/events"
 	"context"
 	"sync"
 	"testing"
@@ -12,6 +11,7 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 
 	"github.com/glebarez/sqlite"
@@ -79,8 +79,8 @@ func TestMuteService_ExpiredTemporaryMuteRunsFullUnmute(t *testing.T) {
 	var events []string
 	svc.SetEventBus(eventPublishRecorder{
 		fn: func(event string, payload interface{}) error {
-			if event == svcevents.EventMuteExpired {
-				m, _ := payload.(svcevents.MuteExpiredPayload)
+			if event == protocol.EventMuteExpired {
+				m, _ := payload.(protocol.MuteExpiredPayload)
 				if m.UserUUID != "user-42" {
 					t.Fatalf("expected user_uuid user-42, got %+v", m)
 				}
@@ -103,8 +103,8 @@ func TestMuteService_ExpiredTemporaryMuteRunsFullUnmute(t *testing.T) {
 	mu.Lock()
 	got := events[len(events)-1]
 	mu.Unlock()
-	if got != svcevents.EventMuteExpired {
-		t.Fatalf("expected final %s event, got %q", svcevents.EventMuteExpired, got)
+	if got != protocol.EventMuteExpired {
+		t.Fatalf("expected final %s event, got %q", protocol.EventMuteExpired, got)
 	}
 
 	if _, err := muteRepo.GetByUserUUID("user-42"); err == nil {
@@ -119,7 +119,7 @@ func TestMuteService_ExpiredTemporaryMuteRunsFullUnmute(t *testing.T) {
 	mu.Unlock()
 	expiredCount := 0
 	for _, e := range allEvents {
-		if e == svcevents.EventMuteExpired {
+		if e == protocol.EventMuteExpired {
 			expiredCount++
 		}
 	}

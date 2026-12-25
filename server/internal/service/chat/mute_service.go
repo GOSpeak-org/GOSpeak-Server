@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"GOSpeak/internal/service/events"
 	"context"
 	"errors"
 	"log"
@@ -14,6 +13,7 @@ import (
 	"GOSpeak/internal/bus"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 )
 
@@ -35,7 +35,7 @@ type MuteChecker interface {
 type MuteService struct {
 	muteRepo *repository.MuteRepository
 	userRepo *repository.UserRepository
-	bus      events.CacheBus
+	bus      bus.CacheBus
 	expiryMu sync.Mutex
 	expiring map[string]bool
 
@@ -53,10 +53,10 @@ func NewMuteService(muteRepo *repository.MuteRepository, userRepo *repository.Us
 	}
 }
 
-func (s *MuteService) SetEventBus(b events.CacheBus) { s.bus = b }
+func (s *MuteService) SetEventBus(b bus.CacheBus) { s.bus = b }
 
 func (s *MuteService) OnRemoteInvalidate(payload interface{}) {
-	p, err := bus.DecodePayload[events.MuteChangedPayload](payload)
+	p, err := bus.DecodePayload[protocol.MuteChangedPayload](payload)
 	if err != nil {
 		log.Printf("[Mute] invalid mute-changed payload: %T (%v)", payload, err)
 		return
@@ -75,8 +75,8 @@ func (s *MuteService) invalidateMute(userUUID string, identity string, publish b
 		s.byIdentity.Delete(identity)
 	}
 	if publish && s.bus != nil {
-		payload := events.MuteChangedPayload{UserUUID: userUUID, Identity: identity}
-		if err := s.bus.PublishInternal(context.Background(), events.EventMuteChanged, payload); err != nil {
+		payload := protocol.MuteChangedPayload{UserUUID: userUUID, Identity: identity}
+		if err := s.bus.PublishInternal(context.Background(), protocol.EventMuteChanged, payload); err != nil {
 			log.Printf("[Mute] publish invalidate: %v", err)
 		}
 	}
@@ -285,8 +285,8 @@ func (s *MuteService) notifyExpired(userUUID string) {
 		delete(s.expiring, userUUID)
 		s.expiryMu.Unlock()
 	}()
-	payload := events.MuteExpiredPayload{UserUUID: userUUID}
-	if err := s.bus.PublishInternal(context.Background(), events.EventMuteExpired, payload); err != nil {
+	payload := protocol.MuteExpiredPayload{UserUUID: userUUID}
+	if err := s.bus.PublishInternal(context.Background(), protocol.EventMuteExpired, payload); err != nil {
 		log.Printf("[Mute] publish expiry: %v", err)
 	}
 }

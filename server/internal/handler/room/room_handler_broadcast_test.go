@@ -1,7 +1,7 @@
 package room
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -11,9 +11,9 @@ import (
 
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 	domainsvc "GOSpeak/internal/service/domain"
-	"GOSpeak/internal/service/events"
 	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
@@ -82,10 +82,10 @@ func TestRoomHandler_Create_BroadcastsRoomList(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
-	if len(broadcaster.events) != 1 || broadcaster.events[0].event != events.EventRoomListChanged {
+	if len(broadcaster.events) != 1 || broadcaster.events[0].event != protocol.EventRoomListChanged {
 		t.Fatalf("expected room list changed event, got %v", broadcaster.events)
 	}
 	if broadcaster.events[0].payload.(map[string]string)["domain_uuid"] != "domain-a" {

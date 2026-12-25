@@ -9,6 +9,7 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/service/chat"
 )
 
@@ -34,15 +35,15 @@ type mockMessageSvc struct {
 	lastUnreactIdentity string
 }
 
-func (m *mockMessageSvc) Send(roomUUID string, actor chat.MessageActor, content, replyTo, clientNonce string, mentions []string) (*chat.MessageDTO, error) {
+func (m *mockMessageSvc) Send(roomUUID string, actor chat.MessageActor, content, replyTo, clientNonce string, mentions []string) (*protocol.MessageDTO, error) {
 	m.sendCalled++
 	m.lastRoomUUID = roomUUID
-	return &chat.MessageDTO{UUID: "mock-uuid", RoomUUID: roomUUID, AuthorID: actor.Identity, Content: content}, nil
+	return &protocol.MessageDTO{UUID: "mock-uuid", RoomUUID: roomUUID, AuthorID: actor.Identity, Content: content}, nil
 }
 
-func (m *mockMessageSvc) Edit(roomUUID, messageUUID string, actor chat.MessageActor, content string) (*chat.MessageDTO, error) {
+func (m *mockMessageSvc) Edit(roomUUID, messageUUID string, actor chat.MessageActor, content string) (*protocol.MessageDTO, error) {
 	m.editCalled++
-	return &chat.MessageDTO{UUID: messageUUID, Content: content}, nil
+	return &protocol.MessageDTO{UUID: messageUUID, Content: content}, nil
 }
 
 func (m *mockMessageSvc) Delete(roomUUID, messageUUID string, actor chat.MessageActor, canDeleteOthers bool) error {

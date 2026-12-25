@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"GOSpeak/internal/authstate"
+	"GOSpeak/internal/authverify"
 	"GOSpeak/internal/config"
-	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
@@ -180,14 +180,14 @@ func TestAuthTokenStateMachine(t *testing.T) {
 	t.Run("change password revokes old token", func(t *testing.T) {
 		svc := newTestAuthService(t)
 		user := createUser(t, svc, "alice", "old-pass", 1)
-		middleware.SetTokenVersionChecker(svc)
-		t.Cleanup(func() { middleware.SetTokenVersionChecker(nil) })
+		authverify.SetTokenVersionChecker(svc)
+		t.Cleanup(func() { authverify.SetTokenVersionChecker(nil) })
 
 		if err := svc.ChangePassword("alice", "old-pass", "new-pass"); err != nil {
 			t.Fatalf("ChangePassword: %v", err)
 		}
 		token, _ := pkg.GenerateToken(user.Name, user.DisplayName, user.UUID, user.Role, 1)
-		if _, code := middleware.VerifyToken(token); code != pkg.TOKEN_REVOKED {
+		if _, code := authverify.VerifyAccessToken(token); code != pkg.TOKEN_REVOKED {
 			t.Fatalf("expected TOKEN_REVOKED, got %d", code)
 		}
 	})

@@ -30,9 +30,9 @@ const (
 )
 
 type MessageListResult struct {
-	Messages    []MessageDTO `json:"messages"`
-	NextCursor  string       `json:"next_cursor,omitempty"`
-	UnreadCount int          `json:"unread_count,omitempty"` // 离线拉取时返回该会话当前未读数
+	Messages    []protocol.MessageDTO `json:"messages"`
+	NextCursor  string                `json:"next_cursor,omitempty"`
+	UnreadCount int                   `json:"unread_count,omitempty"` // 离线拉取时返回该会话当前未读数
 }
 
 type userByNames interface {
@@ -89,7 +89,7 @@ type ConversationDTO struct {
 }
 
 // enrichPrivateAuthors fills author display name and avatar for private messages.
-func (s *ConversationService) enrichPrivateAuthors(messages []MessageDTO) {
+func (s *ConversationService) enrichPrivateAuthors(messages []protocol.MessageDTO) {
 	if s.userRepo == nil || len(messages) == 0 {
 		return
 	}
@@ -193,7 +193,7 @@ func (s *ConversationService) List(identity string, limit int) ([]ConversationDT
 // toPrivateMessageDTO 在统一转换之上补齐私聊字段，方便前端直接插入会话。
 // 消息公共字段一律走 messageDTOFromModel，避免此处再出现一份漏填字段的拷贝
 // （此前就漏了 client_nonce，导致私聊历史无法按 nonce 合并乐观项）。
-func toPrivateMessageDTO(m *model.Message) MessageDTO {
+func toPrivateMessageDTO(m *model.Message) protocol.MessageDTO {
 	dto := messageDTOFromModel(m)
 	if m.ConversationID != nil {
 		dto.ConversationID = *m.ConversationID
@@ -234,7 +234,7 @@ func (s *ConversationService) GetMessages(conversationID, identity, before strin
 	if cp.IdentityA == identity {
 		unread = cp.UnreadCountA
 	}
-	out := &MessageListResult{UnreadCount: unread, Messages: make([]MessageDTO, 0, len(rows))}
+	out := &MessageListResult{UnreadCount: unread, Messages: make([]protocol.MessageDTO, 0, len(rows))}
 	for i := range rows {
 		out.Messages = append(out.Messages, toPrivateMessageDTO(&rows[i]))
 	}
@@ -265,7 +265,7 @@ func (s *ConversationService) MarkRead(conversationID, identity string) error {
 
 // SendDirect creates and broadcasts a private message, then enqueues async persistence.
 // Data-plane instances never fall back to a synchronous DB write.
-func (s *ConversationService) SendDirect(senderIdentity, targetIdentity, content, clientNonce string) (*MessageDTO, error) {
+func (s *ConversationService) SendDirect(senderIdentity, targetIdentity, content, clientNonce string) (*protocol.MessageDTO, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "content is required")
@@ -287,7 +287,7 @@ func (s *ConversationService) SendDirect(senderIdentity, targetIdentity, content
 
 	now := time.Now().UTC()
 	msgUUID := uuid.New().String()
-	dto := &MessageDTO{
+	dto := &protocol.MessageDTO{
 		UUID:           msgUUID,
 		AuthorID:       senderIdentity,
 		Content:        content,
@@ -297,7 +297,7 @@ func (s *ConversationService) SendDirect(senderIdentity, targetIdentity, content
 		ConversationID: convID,
 		TargetIdentity: targetIdentity,
 	}
-	enriched := []MessageDTO{*dto}
+	enriched := []protocol.MessageDTO{*dto}
 	s.enrichPrivateAuthors(enriched)
 	*dto = enriched[0]
 

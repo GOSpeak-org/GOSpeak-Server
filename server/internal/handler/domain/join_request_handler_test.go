@@ -1,7 +1,7 @@
 package domain
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -131,7 +131,7 @@ func TestJoinRequestHandler_List_ForbiddenWithoutPermission(t *testing.T) {
 	d := env.seedDomain(t)
 	rec := env.post(t, "/api/v1/domain/join-requests/list", `{"domain_uuid":"`+d.UUID+`"}`)
 	resp := decodeJoinResp(t, rec)
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("code = %d, want 1013", code)
 	}
 }
@@ -177,7 +177,7 @@ func TestJoinRequestHandler_Review_ApproveAddsMember(t *testing.T) {
 	}
 	rec := env.post(t, "/api/v1/domain/join-requests/review",
 		`{"domain_uuid":"`+d.UUID+`","request_id":`+itoa(req.ID)+`,"approve":true}`)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
 		t.Fatalf("code = %d; body=%s", code, rec.Body.String())
 	}
 	if _, err := repository.NewDomainRepository(env.db).GetMember(d.UUID, u.UUID); err != nil {
@@ -195,7 +195,7 @@ func TestJoinRequestHandler_Review_RejectDoesNotAddMember(t *testing.T) {
 	}
 	rec := env.post(t, "/api/v1/domain/join-requests/review",
 		`{"domain_uuid":"`+d.UUID+`","request_id":`+itoa(req.ID)+`,"approve":false}`)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
 		t.Fatalf("code = %d; body=%s", code, rec.Body.String())
 	}
 	if _, err := repository.NewDomainRepository(env.db).GetMember(d.UUID, u.UUID); err != gorm.ErrRecordNotFound {
@@ -214,7 +214,7 @@ func TestJoinRequestHandler_Review_TwiceReturnsError(t *testing.T) {
 	body := `{"domain_uuid":"` + d.UUID + `","request_id":` + itoa(req.ID) + `,"approve":true}`
 	env.post(t, "/api/v1/domain/join-requests/review", body)
 	rec := env.post(t, "/api/v1/domain/join-requests/review", body)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code == 0 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code == 0 {
 		t.Fatalf("second review must fail, got code 0")
 	}
 }
@@ -229,7 +229,7 @@ func TestJoinRequestHandler_Review_ForbiddenWithoutPermission(t *testing.T) {
 	}
 	rec := env.post(t, "/api/v1/domain/join-requests/review",
 		`{"domain_uuid":"`+d.UUID+`","request_id":`+itoa(req.ID)+`,"approve":true}`)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code != 1013 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 1013 {
 		t.Fatalf("code = %d, want 1013", code)
 	}
 }
@@ -239,7 +239,7 @@ func TestJoinRequestHandler_Config_TogglesApproval(t *testing.T) {
 	d := env.seedDomain(t)
 	rec := env.post(t, "/api/v1/domain/join-approval/config",
 		`{"domain_uuid":"`+d.UUID+`","require_join_approval":false}`)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
 		t.Fatalf("code = %d; body=%s", code, rec.Body.String())
 	}
 	var got model.Domain
@@ -256,7 +256,7 @@ func TestJoinRequestHandler_Config_RequiresManagePermission(t *testing.T) {
 	d := env.seedDomain(t)
 	rec := env.post(t, "/api/v1/domain/join-approval/config",
 		`{"domain_uuid":"`+d.UUID+`","require_join_approval":true}`)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code != 1013 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 1013 {
 		t.Fatalf("code = %d, want 1013", code)
 	}
 }

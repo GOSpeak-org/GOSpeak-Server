@@ -1,4 +1,4 @@
-package server
+package bus
 
 import (
 	"bytes"
@@ -8,20 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"GOSpeak/internal/bus"
 	"GOSpeak/internal/config"
 )
 
-type nopDeliverer struct{}
-
-func (nopDeliverer) BroadcastToNamespace(string, interface{})    {}
-func (nopDeliverer) BroadcastToRoom(string, string, interface{}) {}
-
-func TestEventBusInitConfigWiresStoreDirFromDBPath(t *testing.T) {
+func TestInitConfigFromAppConfigWiresStoreDirFromDBPath(t *testing.T) {
 	cfg := &config.Config{DBPath: filepath.Join("db", "app.db")}
-	initCfg, err := eventBusInitConfig(cfg, nopDeliverer{})
+	initCfg, err := InitConfigFromAppConfig(cfg, nopDeliverer{})
 	if err != nil {
-		t.Fatalf("eventBusInitConfig: %v", err)
+		t.Fatalf("InitConfigFromAppConfig: %v", err)
 	}
 	want := cfg.NATStoreDirPath()
 	if want != filepath.Join("db", "nats") {
@@ -35,45 +29,49 @@ func TestEventBusInitConfigWiresStoreDirFromDBPath(t *testing.T) {
 	}
 }
 
-func TestEventBusInitConfigHonorsExplicitStoreDir(t *testing.T) {
+func TestInitConfigFromAppConfigHonorsExplicitStoreDir(t *testing.T) {
 	cfg := &config.Config{DBPath: "db/app.db", NATSStoreDir: "  /data/nats-js  "}
-	initCfg, err := eventBusInitConfig(cfg, nopDeliverer{})
+	initCfg, err := InitConfigFromAppConfig(cfg, nopDeliverer{})
 	if err != nil {
-		t.Fatalf("eventBusInitConfig: %v", err)
+		t.Fatalf("InitConfigFromAppConfig: %v", err)
 	}
 	if initCfg.StoreDir != "/data/nats-js" {
 		t.Fatalf("StoreDir = %q, want /data/nats-js", initCfg.StoreDir)
 	}
 }
 
-func TestEventBusInitConfigRejectsInvalidEmbeddedPort(t *testing.T) {
-	cfg := &config.Config{NATSEmbeddedPort: "not-a-port"}
-	if _, err := eventBusInitConfig(cfg, nopDeliverer{}); err == nil {
-		t.Fatal("expected error for invalid NATS_EMBEDDED_PORT")
+func TestInitConfigFromAppConfigRejectsInvalidEmbeddedPort(t *testing.T) {
+	for _, raw := range []string{"not-a-port", "0x10", "-1", "70000"} {
+		cfg := &config.Config{NATSEmbeddedPort: raw}
+		if _, err := InitConfigFromAppConfig(cfg, nopDeliverer{}); err == nil {
+			t.Fatalf("expected error for NATS_EMBEDDED_PORT=%q", raw)
+		}
 	}
 }
 
-// 回归 gin.go 调用点：StoreDir 必须真正传进 bus.Init，否则内嵌 NATS 退回
-// MkdirTemp 临时目录（日志 storeDir=.../gospeak-nats-js-*），auth 状态随重启丢失。
-func TestEventBusInitConfigStoreDirReachesEmbeddedServer(t *testing.T) {
+// 回归组合根调用点：StoreDir 必须真正传进 bus.Init，否则内嵌 NATS 退回
+// MkdirTemp 临时目录，auth 状态随重启丢失。
+func TestInitConfigFromAppConfigStoreDirReachesEmbeddedServer(t *testing.T) {
 	root := t.TempDir()
 	storeDir := filepath.Join(root, "nats")
 	cfg := &config.Config{DBPath: filepath.Join(root, "app.db"), NATSStoreDir: storeDir}
 
-	initCfg, err := eventBusInitConfig(cfg, nopDeliverer{})
+	initCfg, err := InitConfigFromAppConfig(cfg, nopDeliverer{})
 	if err != nil {
-		t.Fatalf("eventBusInitConfig: %v", err)
+		t.Fatalf("InitConfigFromAppConfig: %v", err)
 	}
 
 	var logs bytes.Buffer
 	prev := log.Writer()
 	log.SetOutput(&logs)
-	eventBus, cleanup, err := bus.Init(initCfg)
+	rt, err := Init(initCfg)
 	log.SetOutput(prev)
 	if err != nil {
 		t.Fatalf("bus.Init: %v", err)
 	}
-	cleanup()
+	if err := rt.Close(); err != nil {
+		t.Fatalf("runtime close: %v", err)
+	}
 
 	got := logs.String()
 	if !strings.Contains(got, "storeDir="+storeDir) {
@@ -85,7 +83,7 @@ func TestEventBusInitConfigStoreDirReachesEmbeddedServer(t *testing.T) {
 	if _, err := os.Stat(storeDir); err != nil {
 		t.Fatalf("persistent store dir %q must survive shutdown: %v", storeDir, err)
 	}
-	if eventBus == nil {
+	if rt.Bus == nil {
 		t.Fatal("nil event bus")
 	}
 }

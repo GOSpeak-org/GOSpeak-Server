@@ -4,6 +4,7 @@ package metrics
 import (
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -11,6 +12,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
+
+// snapshotRefreshInterval 是业务 gauge 的最小采集间隔。抓取本身不再同步执行
+// snapshot()（其中含 DBPing / disk.Usage 等可能阻塞的调用），TTL 内的抓取直接返回
+// 已应用的 gauge，TTL 外的抓取只触发一次后台采集。
+const snapshotRefreshInterval = 2 * time.Second
 
 // Snapshot 是应用侧业务指标快照，由 monitor 采集后转换为 Prometheus 指标。
 type Snapshot struct {
@@ -42,6 +48,10 @@ type Server struct {
 	snapshot        func() Snapshot
 	requestsTotal   *prometheus.CounterVec
 	requestDuration *prometheus.HistogramVec
+
+	refreshMu      sync.Mutex
+	lastSnapshotAt time.Time
+	collecting     bool
 
 	up                     prometheus.Gauge
 	wsRooms                prometheus.Gauge
@@ -211,13 +221,45 @@ func RequireToken(next http.Handler, token string) http.Handler {
 	})
 }
 
+// refresh 刷新业务 gauge。首次采集同步执行（保证首个 /metrics 响应就有业务指标），
+// 之后的采集在后台进行，抓取请求不再被 DBPing / disk.Usage 等慢调用阻塞。
 func (s *Server) refresh() {
 	s.up.Set(1)
 	if s.snapshot == nil {
 		return
 	}
-	snap := s.snapshot()
+	s.refreshMu.Lock()
+	first := s.lastSnapshotAt.IsZero()
+	if !first && (s.collecting || time.Since(s.lastSnapshotAt) < snapshotRefreshInterval) {
+		s.refreshMu.Unlock()
+		return
+	}
+	if s.collecting {
+		s.refreshMu.Unlock()
+		return
+	}
+	s.collecting = true
+	s.refreshMu.Unlock()
 
+	if first {
+		s.applySnapshot(s.snapshot())
+		s.refreshMu.Lock()
+		s.lastSnapshotAt = time.Now()
+		s.collecting = false
+		s.refreshMu.Unlock()
+		return
+	}
+	go func() {
+		snap := s.snapshot()
+		s.applySnapshot(snap)
+		s.refreshMu.Lock()
+		s.lastSnapshotAt = time.Now()
+		s.collecting = false
+		s.refreshMu.Unlock()
+	}()
+}
+
+func (s *Server) applySnapshot(snap Snapshot) {
 	s.cpuPercent.Set(snap.CPUPercent)
 	s.wsRooms.Set(float64(snap.HubRoomCount))
 	s.wsParticipants.Set(float64(snap.HubParticipantCount))

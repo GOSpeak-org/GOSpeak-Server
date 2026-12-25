@@ -1,6 +1,5 @@
-// Package shared 的测试辅助：放在生产包中以便跨子包的测试复用。
-// 仅包含无外部状态的纯函数，不引入任何业务依赖。
-package shared
+// Package testutil 提供 handler 子包测试共用的断言辅助，不参与生产构建。
+package testutil
 
 import (
 	"encoding/json"

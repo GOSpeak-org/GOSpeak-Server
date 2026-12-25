@@ -26,7 +26,7 @@ func isMessageAuthor(msg *model.Message, actor MessageActor) bool {
 	return msg.AuthorID == actor.Identity
 }
 
-func (s *MessageService) Edit(roomUUID, messageUUID string, actor MessageActor, content string) (*MessageDTO, error) {
+func (s *MessageService) Edit(roomUUID, messageUUID string, actor MessageActor, content string) (*protocol.MessageDTO, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "content is required")
@@ -61,7 +61,7 @@ func (s *MessageService) Edit(roomUUID, messageUUID string, actor MessageActor, 
 	}
 
 	now := time.Now().UTC()
-	dto := &MessageDTO{
+	dto := &protocol.MessageDTO{
 		UUID:       messageUUID,
 		RoomUUID:   roomUUID,
 		AuthorID:   actor.Identity,
@@ -141,7 +141,7 @@ func (s *MessageService) Delete(roomUUID, messageUUID string, actor MessageActor
 	}
 
 	// 1) broadcast first
-	dto := &MessageDTO{
+	dto := &protocol.MessageDTO{
 		UUID:       messageUUID,
 		RoomUUID:   roomUUID,
 		AuthorID:   msg.AuthorID,

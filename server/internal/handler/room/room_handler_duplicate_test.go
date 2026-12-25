@@ -1,7 +1,7 @@
 package room
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -69,7 +69,7 @@ func TestRoomHandler_Create_RejectsDuplicateNameInSameDomain(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 3002 {
+	if code := sharedtest.IntCode(resp["code"]); code != 3002 {
 		t.Fatalf("expected 3002 for duplicate room name, got %d: %s", code, resp["msg"])
 	}
 }

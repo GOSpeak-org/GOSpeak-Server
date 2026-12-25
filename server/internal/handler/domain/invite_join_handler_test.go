@@ -2,6 +2,7 @@ package domain
 
 import (
 	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,7 @@ func newInviteJoinHandlerEnv(t *testing.T) *inviteJoinHandlerEnv {
 	r.POST("/api/v1/invite/register", h.Register)
 	r.POST("/api/v1/invite/join", h.Join)
 	r.POST("/api/v1/invite/my-request", h.MyRequest)
+	r.POST("/api/v1/invite/my-requests", h.MyRequests)
 	r.POST("/api/v1/invite/cancel-request", h.CancelRequest)
 	return &inviteJoinHandlerEnv{router: r, db: db, inviteSvc: inviteSvc}
 }
@@ -135,7 +137,7 @@ func TestInviteJoinHandler_Register_MissingCodeReturns2001(t *testing.T) {
 	env := newInviteJoinHandlerEnv(t)
 	rec := env.post(t, "/api/v1/invite/register", `{"username":"x","password":"password123"}`)
 	resp := decodeJoinResp(t, rec)
-	if code := shared.IntCode(resp["code"]); code != 2001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 2001 {
 		t.Fatalf("code = %d, want 2001", code)
 	}
 }
@@ -145,7 +147,7 @@ func TestInviteJoinHandler_Register_InvalidCodeReturns2001(t *testing.T) {
 	rec := env.post(t, "/api/v1/invite/register",
 		`{"code":"`+strings.Repeat("A", 36)+`","username":"handler3","password":"password123"}`)
 	resp := decodeJoinResp(t, rec)
-	if code := shared.IntCode(resp["code"]); code != 2001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 2001 {
 		t.Fatalf("code = %d, want 2001", code)
 	}
 	if strings.Contains(rec.Body.String(), "JoinRealm") {
@@ -157,7 +159,7 @@ func TestInviteJoinHandler_Join_RequiresAuth(t *testing.T) {
 	env := newInviteJoinHandlerEnv(t)
 	rec := env.post(t, "/api/v1/invite/join", `{"domain_uuid":"whatever"}`)
 	resp := decodeJoinResp(t, rec)
-	if code := shared.IntCode(resp["code"]); code != 1001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1001 {
 		t.Fatalf("code = %d, want 1001 (TOKEN_NOT_EXIST)", code)
 	}
 	if resp["data"] != nil {
@@ -178,8 +180,80 @@ func TestInviteJoinHandler_Join_ByCode(t *testing.T) {
 	rec := env.post(t, "/api/v1/invite/join", `{"code":"`+invite.Code+`"}`,
 		map[string]string{"X-User-UUID": user.UUID})
 	resp := decodeJoinResp(t, rec)
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("code = %d; body=%s", code, rec.Body.String())
+	}
+}
+
+func TestInviteJoinHandler_MyRequestsBatch(t *testing.T) {
+	env := newInviteJoinHandlerEnv(t)
+	d1, _ := env.seedDomainInvite(t, true)
+	d2, _ := env.seedDomainInvite(t, true)
+	d3, _ := env.seedDomainInvite(t, true)
+	for _, d := range []*model.Domain{d1, d2, d3} {
+		d.IsPublic = true
+		if err := env.db.Save(d).Error; err != nil {
+			t.Fatalf("make public: %v", err)
+		}
+	}
+	if err := env.db.Create(&model.User{Name: "waiter3"}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	var user model.User
+	if err := env.db.Where("name = ?", "waiter3").First(&user).Error; err != nil {
+		t.Fatalf("load user: %v", err)
+	}
+	headers := map[string]string{"X-User-UUID": user.UUID}
+
+	// 只在 d1、d2 提交申请（加入公开域会因需要审核变成 pending），d3 没有记录。
+	for _, d := range []*model.Domain{d1, d2} {
+		rec := env.post(t, "/api/v1/invite/join", `{"domain_uuid":"`+d.UUID+`"}`, headers)
+		if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
+			t.Fatalf("join code = %d; body=%s", code, rec.Body.String())
+		}
+	}
+
+	// 一次请求查全部域：重复与空串应被去重忽略，无申请的域不返回。
+	body := `{"domain_uuids":["` + d1.UUID + `","` + d2.UUID + `","` + d3.UUID + `","` + d1.UUID + `",""]}`
+	rec := env.post(t, "/api/v1/invite/my-requests", body, headers)
+	resp := decodeJoinResp(t, rec)
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
+		t.Fatalf("batch code = %d; body=%s", code, rec.Body.String())
+	}
+	data, _ := resp["data"].(map[string]interface{})
+	rawItems, _ := data["items"].([]interface{})
+	got := map[string]string{}
+	for _, raw := range rawItems {
+		item, _ := raw.(map[string]interface{})
+		uuid, _ := item["domain_uuid"].(string)
+		status, _ := item["status"].(string)
+		got[uuid] = status
+	}
+	if len(got) != 2 || got[d1.UUID] != "pending" || got[d2.UUID] != "pending" {
+		t.Fatalf("batch items = %v, want pending for d1,d2 only", got)
+	}
+	if _, exists := got[d3.UUID]; exists {
+		t.Fatalf("domain without request must be omitted: %v", got)
+	}
+
+	// 空列表返回空 items（序列化为 [] 而非 null）。
+	rec = env.post(t, "/api/v1/invite/my-requests", `{"domain_uuids":[]}`, headers)
+	resp = decodeJoinResp(t, rec)
+	data, _ = resp["data"].(map[string]interface{})
+	items, ok := data["items"].([]interface{})
+	if !ok || len(items) != 0 {
+		t.Fatalf("empty batch items = %v (ok=%v), want []", data["items"], ok)
+	}
+
+	// 超过上限直接拒绝。
+	// 超过上限直接拒绝（构造 101 个互不相同的 uuid）。
+	tooMany := make([]string, 101)
+	for i := range tooMany {
+		tooMany[i] = `"` + string(rune('a'+i%26)) + `-` + strings.Repeat("x", i/26+1) + `"`
+	}
+	rec = env.post(t, "/api/v1/invite/my-requests", `{"domain_uuids":[`+strings.Join(tooMany, ",")+`]}`, headers)
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code == 0 {
+		t.Fatalf("over-limit batch must fail; body=%s", rec.Body.String())
 	}
 }
 
@@ -200,7 +274,7 @@ func TestInviteJoinHandler_MyRequestAndCancel(t *testing.T) {
 	headers := map[string]string{"X-User-UUID": user.UUID}
 
 	rec := env.post(t, "/api/v1/invite/join", `{"domain_uuid":"`+d.UUID+`"}`, headers)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
 		t.Fatalf("join code = %d; body=%s", code, rec.Body.String())
 	}
 
@@ -212,7 +286,7 @@ func TestInviteJoinHandler_MyRequestAndCancel(t *testing.T) {
 	}
 
 	rec = env.post(t, "/api/v1/invite/cancel-request", `{"domain_uuid":"`+d.UUID+`"}`, headers)
-	if code := shared.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
+	if code := sharedtest.IntCode(decodeJoinResp(t, rec)["code"]); code != 0 {
 		t.Fatalf("cancel code = %d; body=%s", code, rec.Body.String())
 	}
 

@@ -4,6 +4,7 @@ import (
 	haccount "GOSpeak/internal/handler/account"
 	hchat "GOSpeak/internal/handler/chat"
 	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ func postJSONBody(t *testing.T, route string, endpoint gin.HandlerFunc, body str
 	req := httptest.NewRequest(http.MethodPost, route, reader)
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(w, req)
-	return shared.DecodeResponse(t, w.Body.Bytes())
+	return sharedtest.DecodeResponse(t, w.Body.Bytes())
 }
 
 // ─── A 组：原来 _ = c.ShouldBindJSON 丢弃错误的入口 ───

@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"GOSpeak/internal/audit"
 	"GOSpeak/internal/authstate"
+	"GOSpeak/internal/authverify"
 	"GOSpeak/internal/bus"
 	"GOSpeak/internal/config"
 	hAccount "GOSpeak/internal/handler/account"
@@ -19,6 +19,7 @@ import (
 	hInfra "GOSpeak/internal/handler/infra"
 	hRoom "GOSpeak/internal/handler/room"
 	hShared "GOSpeak/internal/handler/shared"
+	"GOSpeak/internal/health"
 	"GOSpeak/internal/jobs"
 	"GOSpeak/internal/livekitproxy"
 	"GOSpeak/internal/logger"
@@ -26,12 +27,12 @@ import (
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/policy"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 	"GOSpeak/internal/router"
 	"GOSpeak/internal/service/account"
 	"GOSpeak/internal/service/chat"
 	"GOSpeak/internal/service/domain"
-	"GOSpeak/internal/service/events"
 	"GOSpeak/internal/service/infra"
 	"GOSpeak/internal/service/room"
 	"GOSpeak/internal/sfu"
@@ -41,7 +42,6 @@ import (
 	"GOSpeak/internal/ws"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nats-io/nats.go"
 )
 
 type EnvEnum string
@@ -187,34 +187,37 @@ func StartGin(env EnvEnum) error {
 	wsHandler := ws.NewHandlerRegistry()
 
 	deliverer := bus.NewWSDeliverer(wsFanout)
-	initCfg, err := eventBusInitConfig(cfg, deliverer)
+	initCfg, err := bus.InitConfigFromAppConfig(cfg, deliverer)
 	if err != nil {
 		return err
 	}
-	eventBus, closeEventBus, err := bus.Init(initCfg)
+	busRuntime, err := bus.Init(initCfg)
 	if err != nil {
 		return fmt.Errorf("failed to init event bus: %w", err)
 	}
+	// bus.Init 之后、交给优雅关闭 goroutine 之前的任何提前返回都必须释放运行时，
+	// 否则已启动的内嵌消息服务/存储/作业队列会泄漏。
+	runtimeHandedToShutdown := false
+	defer func() {
+		if runtimeHandedToShutdown {
+			return
+		}
+		if err := busRuntime.Close(); err != nil {
+			logger.WithComponent("EventBus").Warnf("close runtime after early return failed: %v", err)
+		}
+	}()
+	eventBus := busRuntime.Bus
 
 	permSvc.SetEventBus(eventBus)
 	domainSvc.SetEventBus(eventBus)
 	muteSvc.SetEventBus(eventBus)
 	messageSvc.SetEventBus(eventBus)
-	var natsConn *nats.Conn
 	instanceID := eventBus.InstanceID()
-	if nb, ok := eventBus.(*bus.NATSBus); ok {
-		natsConn = nb.Conn()
+	store := busRuntime.MembershipStore
+	if store == nil {
+		return fmt.Errorf("failed to init membership store: unavailable")
 	}
-
-	// membership KV: 强制 NATS（内嵌或外部 URL，bus.Init 已保证可用）。
-	store, backend, err := bus.ResolveMembershipStore(bus.ResolveMembershipConfig{
-		Prefix: cfg.NATSSubjectPrefix,
-		NATS:   natsConn,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to init membership store: %w", err)
-	}
-	logger.WithComponent("StateStore").Infof("ready backend=%s instance=%s", backend, instanceID)
+	logger.WithComponent("StateStore").Infof("ready backend=%s instance=%s", store.Backend(), instanceID)
 
 	var streamResolver signal.StreamNameResolver
 	if snr, ok := sfuProvider.(signal.StreamNameResolver); ok && sfuProvider.SupportsStream() {
@@ -242,59 +245,40 @@ func StartGin(env EnvEnum) error {
 	signalHub.StartEmptyRoomReconciler(0)
 	// 内部事件统一经 InternalDispatcher 查表分发；未注册事件交回 Hub 处理远端状态同步。
 	dispatcher := bus.NewInternalDispatcher()
-	dispatcher.Register(events.EventPermissionsInvalidated, permSvc.OnRemoteInvalidate)
-	dispatcher.Register(events.EventDomainMembershipChanged, domainSvc.OnRemoteInvalidate)
-	dispatcher.Register(events.EventDomainPolicyChanged, domainSvc.OnRemotePolicyChanged)
-	dispatcher.Register(events.EventMuteChanged, muteSvc.OnRemoteInvalidate)
-	dispatcher.Register(events.EventMuteExpired, func(payload interface{}) {
-		if p, err := bus.DecodePayload[events.MuteExpiredPayload](payload); err == nil && p.UserUUID != "" {
+	dispatcher.Register(protocol.EventPermissionsInvalidated, permSvc.OnRemoteInvalidate)
+	dispatcher.Register(protocol.EventDomainMembershipChanged, domainSvc.OnRemoteInvalidate)
+	dispatcher.Register(protocol.EventDomainPolicyChanged, domainSvc.OnRemotePolicyChanged)
+	dispatcher.Register(protocol.EventMuteChanged, muteSvc.OnRemoteInvalidate)
+	dispatcher.Register(protocol.EventMuteExpired, func(payload interface{}) {
+		if p, err := bus.DecodePayload[protocol.MuteExpiredPayload](payload); err == nil && p.UserUUID != "" {
 			signalHub.BroadcastUnmute(p.UserUUID)
 		}
 	})
-	dispatcher.Register(events.EventDomainMemberAdded, func(payload interface{}) {
-		if p, err := bus.DecodePayload[events.DomainMemberAddedPayload](payload); err == nil && p.DomainUUID != "" && p.UserUUID != "" {
+	dispatcher.Register(protocol.EventDomainMemberAdded, func(payload interface{}) {
+		if p, err := bus.DecodePayload[protocol.DomainMemberAddedPayload](payload); err == nil && p.DomainUUID != "" && p.UserUUID != "" {
 			domainSvc.OnMemberAdded(p.DomainUUID, p.UserUUID)
 		}
 	})
-	dispatcher.Register(events.EventRoomListChanged, func(payload interface{}) {
-		if p, err := bus.DecodePayload[events.RoomListChangedPayload](payload); err == nil {
+	dispatcher.Register(protocol.EventRoomListChanged, func(payload interface{}) {
+		if p, err := bus.DecodePayload[protocol.RoomListChangedPayload](payload); err == nil {
 			signalHub.BroadcastRoomList(p.DomainUUID)
 		}
 	})
-	if nb, ok := eventBus.(*bus.NATSBus); ok {
-		nb.SetRemoteHook(func(event string, payload interface{}) {
-			if !dispatcher.Dispatch(event, payload) {
-				signalHub.HandleRemoteEvent(event, payload)
-			}
-		})
-	}
-
-	// JWT blacklist + signing key: 强制 NATS KV（bus.Init 保证内嵌或外部 NATS 可用）。
-	if natsConn == nil {
-		return fmt.Errorf("failed to init auth store: nats connection required")
-	}
-	authStore, err := bus.OpenAuthStore(bus.AuthStoreConfig{
-		Prefix: cfg.NATSSubjectPrefix,
-		NC:     natsConn,
+	busRuntime.SetRemoteHook(func(event string, payload interface{}) {
+		if !dispatcher.Dispatch(event, payload) {
+			signalHub.HandleRemoteEvent(event, payload)
+		}
 	})
-	if err != nil {
-		return fmt.Errorf("failed to init auth store: %w", err)
+
+	// JWT blacklist + signing key（bus.Init 已确保认证存储可用）。
+	authStore := busRuntime.AuthStore
+	if authStore == nil {
+		return fmt.Errorf("failed to init auth store: unavailable")
 	}
 	authstate.SetBackend(authStore)
 	logger.WithComponent("AuthStore").Infof("ready backend=%s", authStore.Backend())
 
-	var jobQueue *bus.JobQueue
-	if nb, ok := eventBus.(*bus.NATSBus); ok && nb.Conn() != nil {
-		q, err := bus.OpenJobQueue(bus.JobQueueConfig{
-			Prefix: cfg.NATSSubjectPrefix,
-			NC:     nb.Conn(),
-		})
-		if err != nil {
-			logger.WithComponent("JobQueue").Warnf("unavailable: %v", err)
-		} else {
-			jobQueue = q
-		}
-	}
+	jobQueue := busRuntime.JobQueue
 	signalHub.SetupFanout(wsFanout, wsHandler)
 	sfuSvc := room.NewSFUService(sfuProvider, signalHub, domainSvc.IsMember)
 	resolveLiveKitSecret := func() string {
@@ -356,20 +340,22 @@ func StartGin(env EnvEnum) error {
 	storageH := hInfra.NewStorageHandler(storageSvc)
 	middleware.Configure(middleware.Dependencies{
 		PermissionChecker:      permSvc,
-		TokenVersionChecker:    authSvc,
 		DefaultPasswordChecker: authSvc.NeedsPasswordChange,
 		DomainChecker:          domainSvc.IsMember,
 		DomainExists: func(domainUUID string) bool {
 			_, err := domainSvc.GetByUUID(domainUUID)
 			return err == nil
 		},
-		BlacklistChecker: authstate.IsBlacklistedErr,
-		AuthCookieName:   cfg.AccessCookieName,
+		AuthCookieName: cfg.AccessCookieName,
+	})
+	authverify.Configure(authverify.Dependencies{
+		TokenVersionChecker: authSvc,
+		BlacklistChecker:    authstate.IsBlacklistedErr,
 	})
 	// 改密/改角色成功后主动失效 token 版本缓存，消除 ≤1 TTL 的旧值窗口；
 	// 同时清默认口令门禁缓存，避免改密后新会话被旧 needsChange 结果误拦。
 	onIdentityChanged := func(userUUID string) {
-		middleware.InvalidateTokenVersion(userUUID)
+		authverify.InvalidateTokenVersion(userUUID)
 		middleware.ClearDefaultPasswordCache(userUUID)
 	}
 	authSvc.SetTokenVersionInvalidator(onIdentityChanged)
@@ -389,11 +375,12 @@ func StartGin(env EnvEnum) error {
 	announcementH := hChat.NewAnnouncementHandler(announcementSvc, permSvc)
 	conversationH := hChat.NewConversationHandler(conversationSvc)
 
-	monitorH := hInfra.NewMonitorHandler(signalHub, cfg, newServerInfraStats(eventBus))
+	healthCollector := health.NewCollector(signalHub, cfg.DBPath, newServerInfraStats(db, eventBus))
+	monitorH := hInfra.NewMonitorHandler(healthCollector)
 	systemUpdateH := hInfra.NewSystemUpdateHandler(infra.NewSystemUpdateService())
 
-	// Prometheus /metrics：业务指标快照 + HTTP 请求指标，可选用 METRICS_TOKEN 保护。
-	metricsSrv := metrics.New(func() metrics.Snapshot { return toMetricsSnapshot(monitorH.Collect()) })
+	// Prometheus /metrics：与 SSE 监控共用同一个 Collector 与 TTL 缓存，可选用 METRICS_TOKEN 保护。
+	metricsSrv := metrics.New(func() metrics.Snapshot { return toMetricsSnapshot(healthCollector.Collect()) })
 	r.Use(metricsSrv.Middleware())
 	metricsHandler := metrics.RequireToken(metricsSrv.Handler(), cfg.MetricsToken)
 	r.GET("/metrics", gin.WrapH(metricsHandler))
@@ -499,14 +486,17 @@ func StartGin(env EnvEnum) error {
 		Addr:    ":" + port,
 		Handler: rootHandler,
 	}
+	// Shutdown 会等活跃 handler 返回：先让监控 SSE 长连接退出，避免被拖满 15s 超时。
+	srv.RegisterOnShutdown(monitorH.CloseStreams)
 
 	// 优雅关闭：监听系统信号，先关 WebSocket 连接再关 HTTP
+	runtimeHandedToShutdown = true
 	go runGracefulShutdown(shutdownDeps{
 		srv:                   srv,
 		signalHub:             signalHub,
 		wsUpgrader:            wsUpgrader,
 		auditSvc:              auditSvc,
-		closeEventBus:         closeEventBus,
+		closeRuntime:          busRuntime.Close,
 		stopMuteExpiryScanner: stopMuteExpiryScanner,
 	})
 
@@ -514,35 +504,6 @@ func StartGin(env EnvEnum) error {
 		logger.WithComponent("HTTP").Fatalf("listen error: %v", err)
 	}
 	return nil
-}
-
-// eventBusInitConfig 把进程配置映射为 bus.Init 参数。StoreDir 必须来自
-// cfg.NATStoreDirPath()：漏传时内嵌 NATS 会退回 MkdirTemp 临时目录，
-// JWT 签名密钥/黑名单/refresh-family 随重启丢失。单独抽出便于回归测试。
-func eventBusInitConfig(cfg *config.Config, deliverer bus.Deliverer) (bus.InitConfig, error) {
-	timeout, err := time.ParseDuration(cfg.NATSConnectTimeout)
-	if err != nil || timeout <= 0 {
-		timeout = 2 * time.Second
-	}
-
-	embeddedPort := 0
-	if cfg.NATSEmbeddedPort != "" {
-		p, err := strconv.Atoi(cfg.NATSEmbeddedPort)
-		if err != nil {
-			return bus.InitConfig{}, fmt.Errorf("invalid NATS_EMBEDDED_PORT %q: %w", cfg.NATSEmbeddedPort, err)
-		}
-		embeddedPort = p
-	}
-
-	return bus.InitConfig{
-		Prefix:         cfg.NATSSubjectPrefix,
-		Name:           cfg.NATSName,
-		ConnectTimeout: timeout,
-		EmbeddedPort:   embeddedPort,
-		StoreDir:       cfg.NATStoreDirPath(),
-		Deliverer:      deliverer,
-		WALPath:        cfg.NATSWALPath(),
-	}, nil
 }
 
 // serveHTTP 按 TLS 配置选择监听方式：两者均未配置时保持明文 HTTP/1.1；

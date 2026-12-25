@@ -25,6 +25,7 @@ func TestRoutes_Registered(t *testing.T) {
 		{http.MethodPost, "/api/v1/invite/register"},
 		{http.MethodPost, "/api/v1/invite/join"},
 		{http.MethodPost, "/api/v1/invite/my-request"},
+		{http.MethodPost, "/api/v1/invite/my-requests"},
 		{http.MethodPost, "/api/v1/invite/cancel-request"},
 		{http.MethodPost, "/api/v1/domain/join-requests/list"},
 		{http.MethodPost, "/api/v1/domain/join-requests/review"},

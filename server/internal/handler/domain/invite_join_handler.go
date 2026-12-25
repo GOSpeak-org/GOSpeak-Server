@@ -98,6 +98,32 @@ func (h *InviteJoinHandler) MyRequest(c *gin.Context) {
 	pkg.Success(c, view)
 }
 
+type myJoinRequestsRequest struct {
+	DomainUUIDs []string `json:"domain_uuids"`
+}
+
+// MyRequests 批量查询自己在多个域的申请状态。
+// @Summary      批量查询加入申请状态
+// @Tags         邀请
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body  myJoinRequestsRequest  true  "域名 UUID 列表"
+// @Success      200  {object}  pkg.Response
+// @Router       /invite/my-requests [post]
+func (h *InviteJoinHandler) MyRequests(c *gin.Context) {
+	var req myJoinRequestsRequest
+	if !shared.BindJSON(c, &req) {
+		return
+	}
+	resp, err := h.joinSvc.MyRequests(shared.CurrentUserUUID(c), req.DomainUUIDs)
+	if err != nil {
+		pkg.HandleError(c, err)
+		return
+	}
+	pkg.Success(c, resp)
+}
+
 // CancelRequest 撤销自己的待审申请。
 // @Summary      撤销加入申请
 // @Tags         邀请

@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"GOSpeak/internal/service/events"
 	"context"
 	"strings"
 	"sync"
@@ -9,6 +8,7 @@ import (
 	"time"
 
 	"GOSpeak/internal/model"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 
 	"gorm.io/gorm"
@@ -24,7 +24,7 @@ func (r *muteEventRecorder) PublishInternal(_ context.Context, event string, pay
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, event)
-	if p, ok := payload.(events.MuteExpiredPayload); ok {
+	if p, ok := payload.(protocol.MuteExpiredPayload); ok {
 		r.users = append(r.users, p.UserUUID)
 	}
 	return nil
@@ -100,7 +100,7 @@ func TestMuteService_ListActiveMutes_UsesSameTimeSnapshot(t *testing.T) {
 		t.Fatal("test setup broken: late-expiry mute was not injected during ListExpired")
 	}
 	if recorder.countFor("user-expired") != 1 {
-		t.Fatalf("expired mute must publish exactly one %s event, got %d", events.EventMuteExpired, recorder.countFor("user-expired"))
+		t.Fatalf("expired mute must publish exactly one %s event, got %d", protocol.EventMuteExpired, recorder.countFor("user-expired"))
 	}
 
 	if _, err := muteRepo.GetByUserUUID("user-expired"); err == nil {
@@ -127,7 +127,7 @@ func TestMuteService_ListActiveMutes_UsesSameTimeSnapshot(t *testing.T) {
 		t.Fatal("late-expiry mute must be cleaned on the next scan")
 	}
 	if recorder.countFor("user-late-expiry") != 1 {
-		t.Fatalf("late-expiry mute must publish exactly one %s event on the next scan, got %d", events.EventMuteExpired, recorder.countFor("user-late-expiry"))
+		t.Fatalf("late-expiry mute must publish exactly one %s event on the next scan, got %d", protocol.EventMuteExpired, recorder.countFor("user-late-expiry"))
 	}
 }
 

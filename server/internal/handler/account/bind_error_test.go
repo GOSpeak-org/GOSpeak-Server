@@ -4,6 +4,7 @@ import (
 	"GOSpeak/internal/config"
 	hinfra "GOSpeak/internal/handler/infra"
 	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	sinfra "GOSpeak/internal/service/infra"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +48,7 @@ func TestUserHandler_List_RejectsMalformedJSON(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 
-	resp := shared.DecodeResponse(t, w.Body.Bytes())
+	resp := sharedtest.DecodeResponse(t, w.Body.Bytes())
 	if resp.Code != pkg.INVALID_PARAMS {
 		t.Fatalf("expected INVALID_PARAMS, got code=%d msg=%q", resp.Code, resp.Msg)
 	}
@@ -69,7 +70,7 @@ func TestUserHandler_List_AllowsEmptyBody(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/user/list", nil)
 	r.ServeHTTP(w, req)
 
-	resp := shared.DecodeResponse(t, w.Body.Bytes())
+	resp := sharedtest.DecodeResponse(t, w.Body.Bytes())
 	if resp.Code != pkg.SUCCESS {
 		t.Fatalf("empty body must keep default paging, got code=%d msg=%q", resp.Code, resp.Msg)
 	}
@@ -88,7 +89,7 @@ func TestStorageHandler_PresignUpload_HidesBindingErrorDetail(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 
-	resp := shared.DecodeResponse(t, w.Body.Bytes())
+	resp := sharedtest.DecodeResponse(t, w.Body.Bytes())
 	if resp.Code != pkg.INVALID_PARAMS {
 		t.Fatalf("expected INVALID_PARAMS, got code=%d msg=%q", resp.Code, resp.Msg)
 	}
@@ -113,7 +114,7 @@ func TestStorageHandler_ConfirmUpload_HidesRequiredTagDetail(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 
-	resp := shared.DecodeResponse(t, w.Body.Bytes())
+	resp := sharedtest.DecodeResponse(t, w.Body.Bytes())
 	if resp.Code != pkg.INVALID_PARAMS {
 		t.Fatalf("expected INVALID_PARAMS, got code=%d msg=%q", resp.Code, resp.Msg)
 	}

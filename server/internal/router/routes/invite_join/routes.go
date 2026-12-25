@@ -18,6 +18,7 @@ func RegisterPublic(r *gin.RouterGroup, h *hDomain.InviteJoinHandler) {
 func RegisterProtected(r *gin.RouterGroup, h *hDomain.InviteJoinHandler) {
 	r.POST("/join", h.Join)
 	r.POST("/my-request", h.MyRequest)
+	r.POST("/my-requests", h.MyRequests)
 	r.POST("/cancel-request", h.CancelRequest)
 }
 

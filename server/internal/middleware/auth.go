@@ -1,12 +1,12 @@
 package middleware
 
 import (
+	"GOSpeak/internal/authverify"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/policy"
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -16,27 +16,15 @@ type permissionChecker interface {
 	HasPermission(roleName, permCode string) bool
 }
 
-// tokenVersionChecker 抽象 token 版本查询，供 JWTAuth 校验改密后旧 token 是否失效。
-type tokenVersionChecker interface {
-	GetTokenVersionByUUID(userUUID string) (uint, error)
-}
-
 // defaultPasswordChecker 判断用户是否仍在使用默认口令（管理员首次改密门禁）。
 type defaultPasswordChecker func(userUUID string) (bool, error)
-
-// BlacklistChecker 校验 token 是否已吊销。生产路径由 server/gin.go 注入
-// authstate.IsBlacklistedErr：查询出错时 VerifyToken 返回 INTERNAL_ERROR（fail-closed），
-// 不会把存储故障当成「未吊销」放行；nil 仅用于测试缝跳过检查。
-type BlacklistChecker func(key string) (bool, error)
 
 // Dependencies 聚合 HTTP/WS 鉴权所需的业务实现，由组合根一次注入。
 type Dependencies struct {
 	PermissionChecker      permissionChecker
-	TokenVersionChecker    tokenVersionChecker
 	DefaultPasswordChecker defaultPasswordChecker
 	DomainChecker          func(domainUUID, userUUID string) bool
 	DomainExists           func(domainUUID string) bool
-	BlacklistChecker       BlacklistChecker
 	AuthCookieName         string
 }
 
@@ -58,9 +46,6 @@ func Configure(deps Dependencies) {
 	if deps.PermissionChecker != nil {
 		defaultAuth.deps.PermissionChecker = deps.PermissionChecker
 	}
-	if deps.TokenVersionChecker != nil {
-		defaultAuth.deps.TokenVersionChecker = deps.TokenVersionChecker
-	}
 	if deps.DefaultPasswordChecker != nil {
 		defaultAuth.deps.DefaultPasswordChecker = deps.DefaultPasswordChecker
 	}
@@ -69,9 +54,6 @@ func Configure(deps Dependencies) {
 	}
 	if deps.DomainExists != nil {
 		defaultAuth.deps.DomainExists = deps.DomainExists
-	}
-	if deps.BlacklistChecker != nil {
-		defaultAuth.deps.BlacklistChecker = deps.BlacklistChecker
 	}
 	if deps.AuthCookieName != "" {
 		defaultAuth.deps.AuthCookieName = deps.AuthCookieName
@@ -84,83 +66,11 @@ func currentAuth() *Auth {
 	return defaultAuth
 }
 
-// tokenVersionCacheTTL 缩短 DB 抖动对每个请求的影响；改密/换角色后最多延迟一个 TTL 生效。
-const tokenVersionCacheTTL = 500 * time.Millisecond
-
-// maxTokenVersionCacheEntries 限制活跃用户缓存上限，防止热点用户无限累积。
-const maxTokenVersionCacheEntries = 4096
-
-var tokenVersionCache = pkg.NewTTLCache[string, uint](tokenVersionCacheTTL, maxTokenVersionCacheEntries)
-
-// InvalidateTokenVersion 在改密/改角色后清除 token 版本缓存，
-// 让下一次鉴权立即从 DB 读取最新版本，消除缓存旧值窗口。
-func InvalidateTokenVersion(userUUID string) {
-	tokenVersionCache.Delete(userUUID)
-}
-
 // SetPermissionChecker 注入权限查询实现（测试缝；生产路径走 Configure）。
 func SetPermissionChecker(c permissionChecker) {
 	authMu.Lock()
 	defaultAuth.deps.PermissionChecker = c
 	authMu.Unlock()
-}
-
-// SetTokenVersionChecker 注入 token 版本查询实现（测试缝；生产路径走 Configure）。
-func SetTokenVersionChecker(tvc tokenVersionChecker) {
-	authMu.Lock()
-	defaultAuth.deps.TokenVersionChecker = tvc
-	authMu.Unlock()
-}
-
-// VerifyToken 校验 HTTP 可用的 access token。
-func VerifyToken(tokenStr string) (*pkg.Claims, pkg.ErrCode) {
-	return verifyToken(tokenStr, pkg.AccessTokenType)
-}
-
-func verifyToken(tokenStr string, allowedTypes ...string) (*pkg.Claims, pkg.ErrCode) {
-	claims, err := pkg.ParseToken(tokenStr)
-	if err != nil {
-		return nil, pkg.TOKEN_WRONG
-	}
-	if !tokenTypeAllowed(claims, allowedTypes...) {
-		return nil, pkg.TOKEN_WRONG
-	}
-	if claims.UserUUID == "" {
-		return nil, pkg.TOKEN_WRONG
-	}
-	if pkg.IsTokenExpired(claims) {
-		return nil, pkg.TOKEN_EXPIRED
-	}
-	a := currentAuth()
-	if checker := a.deps.BlacklistChecker; checker != nil {
-		if revoked, err := checker(claims.ID); err != nil {
-			return nil, pkg.INTERNAL_ERROR
-		} else if revoked {
-			return nil, pkg.TOKEN_REVOKED
-		}
-	}
-	if a.deps.TokenVersionChecker != nil && claims.UserUUID != "" {
-		currentVersion, err := cachedTokenVersion(claims.UserUUID)
-		if err != nil {
-			return nil, pkg.INTERNAL_ERROR
-		}
-		if currentVersion != claims.TokenVersion {
-			return nil, pkg.TOKEN_REVOKED
-		}
-	}
-	return claims, pkg.SUCCESS
-}
-
-func tokenTypeAllowed(claims *pkg.Claims, allowedTypes ...string) bool {
-	if claims == nil || claims.TokenType == "" {
-		return false
-	}
-	for _, allowed := range allowedTypes {
-		if claims.TokenType == allowed {
-			return true
-		}
-	}
-	return false
 }
 
 // gin context key 常量：仅通过下方 accessor 读取，禁止在包外散落魔法字符串。
@@ -234,7 +144,7 @@ func bearerToken(header string) string {
 	}
 	if strings.EqualFold(fields[0], "bearer") {
 		if len(fields) == 1 {
-			// 只有 scheme 没有 token：交给 VerifyToken 判 TOKEN_WRONG。
+			// 只有 scheme 没有 token：交给 authverify.VerifyAccessToken 判 TOKEN_WRONG。
 			return ""
 		}
 		// JWT 本身不含空白；多余片段拼回去，让校验失败而不是悄悄截断。
@@ -244,7 +154,7 @@ func bearerToken(header string) string {
 		// 兼容直传裸 token（部分客户端与 EventSource 场景）。
 		return fields[0]
 	}
-	// 首段不是 bearer 且含空白：原样返回，交由 VerifyToken 判错。
+	// 首段不是 bearer 且含空白：原样返回，交由 authverify.VerifyAccessToken 判错。
 	return header
 }
 
@@ -270,7 +180,7 @@ func JWTAuth() gin.HandlerFunc {
 		// Bearer scheme 大小写不敏感（bearer/Bearer/BEARER 均可），也兼容直传裸 token。
 		tokenStr := bearerToken(tokenHeader)
 
-		claims, code := VerifyToken(tokenStr)
+		claims, code := authverify.VerifyAccessToken(tokenStr)
 		if code != pkg.SUCCESS {
 			pkg.Fail(c, code)
 			c.Abort()
@@ -418,18 +328,4 @@ func CORS(origins []string) gin.HandlerFunc {
 
 		c.Next()
 	}
-}
-
-// cachedTokenVersion 查询 TokenVersion，并做短 TTL 内存缓存避免每次请求都打 DB。
-func cachedTokenVersion(userUUID string) (uint, error) {
-	if version, ok := tokenVersionCache.Get(userUUID); ok {
-		return version, nil
-	}
-
-	version, err := currentAuth().deps.TokenVersionChecker.GetTokenVersionByUUID(userUUID)
-	if err != nil {
-		return 0, err
-	}
-	tokenVersionCache.Set(userUUID, version)
-	return version, nil
 }

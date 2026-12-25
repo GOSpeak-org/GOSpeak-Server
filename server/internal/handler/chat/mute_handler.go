@@ -8,16 +8,16 @@ import (
 	"GOSpeak/internal/audit"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/service/account"
 	"GOSpeak/internal/service/chat"
-	"GOSpeak/internal/signal"
 
 	"github.com/gin-gonic/gin"
 )
 
 // MuteBroadcaster 禁言事件广播接口，由 signal.Hub 实现
 type MuteBroadcaster interface {
-	BroadcastMute(userUUID string, info *signal.MuteInfo)
+	BroadcastMute(userUUID string, info *protocol.MuteInfo)
 	BroadcastUnmute(userUUID string)
 }
 
@@ -85,7 +85,7 @@ func (h *MuteHandler) CreateMute(c *gin.Context) {
 		})
 	}
 	if h.broadcaster != nil {
-		info := &signal.MuteInfo{
+		info := &protocol.MuteInfo{
 			UserUUID:  mute.UserUUID,
 			Duration:  mute.Duration,
 			Permanent: mute.Permanent,

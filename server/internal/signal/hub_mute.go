@@ -1,6 +1,7 @@
 package signal
 
 import (
+	"GOSpeak/internal/bus"
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/protocol"
@@ -176,6 +177,7 @@ func (h *Hub) roomsForIdentity(identity string) []string {
 		names, err := h.membershipStore.ListRoomNames(kvCtx)
 		kvCancel()
 		if err == nil {
+			remote := make([]string, 0, len(names))
 			for _, roomName := range names {
 				if roomName == "" {
 					continue
@@ -183,17 +185,40 @@ func (h *Hub) roomsForIdentity(identity string) []string {
 				if _, ok := seen[roomName]; ok {
 					continue
 				}
+				remote = append(remote, roomName)
+			}
+			if len(remote) > 0 {
+				// 优先走批量读：远程 KV 上逐房 GetRoomMembers 是 N+1 往返。
+				var snaps map[string]bus.RoomMembersSnapshot
 				kvCtx2, kvCancel2 := kvTimeoutCtx()
-				snap, err := h.membershipStore.GetRoomMembers(kvCtx2, roomName)
-				kvCancel2()
-				if err != nil {
-					continue
+				if batch, ok := h.membershipStore.(bulkRoomMembersReader); ok {
+					batchSnaps, batchErr := batch.GetRoomMembersBatch(kvCtx2, remote)
+					if batchErr != nil {
+						logger.WithComponent("Signal").Infof("[Signal] batch room members failed: %v", batchErr)
+					} else {
+						snaps = batchSnaps
+					}
+				} else {
+					snaps = make(map[string]bus.RoomMembersSnapshot, len(remote))
+					for _, roomName := range remote {
+						snap, getErr := h.membershipStore.GetRoomMembers(kvCtx2, roomName)
+						if getErr == nil {
+							snaps[roomName] = snap
+						}
+					}
 				}
-				for _, m := range snap.Members {
-					if m.Identity == identity {
-						seen[roomName] = struct{}{}
-						rooms = append(rooms, roomName)
-						break
+				kvCancel2()
+				for _, roomName := range remote {
+					snap, ok := snaps[roomName]
+					if !ok {
+						continue
+					}
+					for _, m := range snap.Members {
+						if m.Identity == identity {
+							seen[roomName] = struct{}{}
+							rooms = append(rooms, roomName)
+							break
+						}
 					}
 				}
 			}

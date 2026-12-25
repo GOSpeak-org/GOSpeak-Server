@@ -4,8 +4,8 @@ import (
 	"GOSpeak/internal/bus"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service/events"
 	"context"
 	"errors"
 	"fmt"
@@ -29,7 +29,7 @@ const (
 	DomainRoleAdmin  = model.DomainRoleAdmin
 	DomainRoleMember = model.DomainRoleMember
 
-	// events.EventDomainMembershipChanged 是 Domain 成员变更的 NATS 内部失效事件。
+	// protocol.EventDomainMembershipChanged 是 Domain 成员变更的 NATS 内部失效事件。
 
 	// domainMemberCacheTTL 控制 Worker 从读副本/缓存读取成员关系的最大陈旧窗口。
 	// 踢人/退出/删除等变更会立即发布 NATS 失效，缓存只是分区降级兜底。
@@ -41,7 +41,7 @@ const (
 type DomainService struct {
 	domainRepo *repository.DomainRepository
 	roleRepo   *repository.DomainRoleRepository
-	bus        events.CacheBus
+	bus        bus.CacheBus
 
 	memberCache *pkg.TTLCache[string, bool]
 	policyMu    sync.RWMutex // 保护 authEnforcer / policyStale
@@ -74,7 +74,7 @@ func NewDomainService(domainRepo *repository.DomainRepository, roleRepo *reposit
 }
 
 // SetEventBus 注入 NATS 内部事件发布器，用于成员变更后的缓存失效广播。
-func (s *DomainService) SetEventBus(b events.CacheBus) {
+func (s *DomainService) SetEventBus(b bus.CacheBus) {
 	s.bus = b
 }
 
@@ -92,7 +92,7 @@ func (s *DomainService) OnRemotePolicyChanged(_ interface{}) {
 }
 
 func parseInvalidationPayload(payload interface{}) (string, string) {
-	p, err := bus.DecodePayload[events.DomainMembershipChangedPayload](payload)
+	p, err := bus.DecodePayload[protocol.DomainMembershipChangedPayload](payload)
 	if err != nil || p.DomainUUID == "" || p.UserUUID == "" {
 		log.Printf("[Domain] invalid membership invalidation payload: %T (%v)", payload, err)
 		return "", ""
@@ -116,8 +116,8 @@ func (s *DomainService) invalidateMembership(domainUUID, userUUID string, publis
 	}
 
 	if publish && s.bus != nil {
-		payload := events.DomainMembershipChangedPayload{DomainUUID: domainUUID, UserUUID: userUUID}
-		if err := s.bus.PublishInternal(context.Background(), events.EventDomainMembershipChanged, payload); err != nil {
+		payload := protocol.DomainMembershipChangedPayload{DomainUUID: domainUUID, UserUUID: userUUID}
+		if err := s.bus.PublishInternal(context.Background(), protocol.EventDomainMembershipChanged, payload); err != nil {
 			log.Printf("[Domain] publish membership invalidate: %v", err)
 		}
 	}
@@ -395,7 +395,7 @@ func (s *DomainService) notifyPolicyChanged(domainUUID string) {
 		log.Printf("[Domain] reload after policy change failed: %v", err)
 	}
 	if s.bus != nil {
-		if err := s.bus.PublishInternal(context.Background(), events.EventDomainPolicyChanged, events.DomainPolicyChangedPayload{DomainUUID: domainUUID}); err != nil {
+		if err := s.bus.PublishInternal(context.Background(), protocol.EventDomainPolicyChanged, protocol.DomainPolicyChangedPayload{DomainUUID: domainUUID}); err != nil {
 			log.Printf("[Domain] publish policy invalidate: %v", err)
 		}
 	}

@@ -1,7 +1,7 @@
 package room
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -86,7 +86,7 @@ func roomResponseCode(t *testing.T, w *httptest.ResponseRecorder) int {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	return shared.IntCode(resp["code"])
+	return sharedtest.IntCode(resp["code"])
 }
 
 func TestRoomHandler_Update_AllowsDomainRolePermission(t *testing.T) {

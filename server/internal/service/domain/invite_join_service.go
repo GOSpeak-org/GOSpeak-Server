@@ -1,16 +1,17 @@
 package domain
 
 import (
-	"GOSpeak/internal/service/events"
 	"context"
 	"errors"
 	"log"
 	"strings"
 	"unicode/utf8"
 
+	"GOSpeak/internal/bus"
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 	"GOSpeak/internal/service/account"
 
@@ -111,11 +112,11 @@ type InviteJoinService struct {
 	userRepo      *repository.UserRepository
 	emailConfig   *account.EmailConfigService
 	emailVerify   *account.EmailVerificationService
-	bus           events.CacheBus
+	bus           bus.CacheBus
 	onMemberAdded func(domainUUID, userUUID string)
 }
 
-func (s *InviteJoinService) SetEventBus(b events.CacheBus) {
+func (s *InviteJoinService) SetEventBus(b bus.CacheBus) {
 	s.bus = b
 }
 
@@ -269,8 +270,8 @@ func (s *InviteJoinService) RegisterAndJoin(req *InviteRegisterRequest) (*Invite
 			s.onMemberAdded(domain.UUID, user.UUID)
 		}
 		if s.bus != nil {
-			if err := s.bus.PublishInternal(context.Background(), events.EventDomainMemberAdded,
-				events.DomainMemberAddedPayload{DomainUUID: domain.UUID, UserUUID: user.UUID}); err != nil {
+			if err := s.bus.PublishInternal(context.Background(), protocol.EventDomainMemberAdded,
+				protocol.DomainMemberAddedPayload{DomainUUID: domain.UUID, UserUUID: user.UUID}); err != nil {
 				log.Printf("[InviteJoin] publish member added: %v", err)
 			}
 		}
@@ -369,8 +370,8 @@ func (s *InviteJoinService) Join(userUUID string, req *InviteJoinRequest) (*Invi
 		s.onMemberAdded(domain.UUID, userUUID)
 	}
 	if s.bus != nil {
-		if err := s.bus.PublishInternal(context.Background(), events.EventDomainMemberAdded,
-			events.DomainMemberAddedPayload{DomainUUID: domain.UUID, UserUUID: userUUID}); err != nil {
+		if err := s.bus.PublishInternal(context.Background(), protocol.EventDomainMemberAdded,
+			protocol.DomainMemberAddedPayload{DomainUUID: domain.UUID, UserUUID: userUUID}); err != nil {
 			log.Printf("[InviteJoin] publish member added: %v", err)
 		}
 	}
@@ -395,6 +396,58 @@ func (s *InviteJoinService) MyRequest(userUUID, domainUUID string) (*JoinRequest
 		view.Status = req.Status
 	}
 	return view, nil
+}
+
+// MyJoinRequestItem 是 /invite/my-requests 的单项：某域上自己的申请状态。
+type MyJoinRequestItem struct {
+	DomainUUID string `json:"domain_uuid"`
+	Status     string `json:"status"`
+}
+
+// MyJoinRequestsResponse 是 /invite/my-requests 的返回，只包含存在申请记录的域。
+type MyJoinRequestsResponse struct {
+	Items []MyJoinRequestItem `json:"items"`
+}
+
+// maxMyJoinRequestsBatch 限制一次批量查询的域数量，避免拼出过长的 IN 列表。
+const maxMyJoinRequestsBatch = 100
+
+// MyRequests 批量查询自己在多个域的申请状态（发现页一次拉一页公开域，单请求取代逐域 N+1）。
+// domain_uuids 会去重并忽略空串；未知域直接视为没有申请。
+func (s *InviteJoinService) MyRequests(userUUID string, domainUUIDs []string) (*MyJoinRequestsResponse, error) {
+	if userUUID == "" {
+		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "user is required")
+	}
+	seen := make(map[string]struct{}, len(domainUUIDs))
+	uuids := make([]string, 0, len(domainUUIDs))
+	for _, raw := range domainUUIDs {
+		uuid := strings.TrimSpace(raw)
+		if uuid == "" {
+			continue
+		}
+		if _, dup := seen[uuid]; dup {
+			continue
+		}
+		seen[uuid] = struct{}{}
+		uuids = append(uuids, uuid)
+	}
+	if len(uuids) > maxMyJoinRequestsBatch {
+		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "too many domain_uuids (max 100)")
+	}
+	resp := &MyJoinRequestsResponse{Items: make([]MyJoinRequestItem, 0, len(uuids))}
+	if len(uuids) == 0 {
+		return resp, nil
+	}
+	reqs, err := s.joinReqSvc.FindMany(userUUID, uuids)
+	if err != nil {
+		return nil, err
+	}
+	for _, uuid := range uuids {
+		if req, ok := reqs[uuid]; ok {
+			resp.Items = append(resp.Items, MyJoinRequestItem{DomainUUID: uuid, Status: req.Status})
+		}
+	}
+	return resp, nil
 }
 
 // CancelRequest 撤销自己的待审申请。

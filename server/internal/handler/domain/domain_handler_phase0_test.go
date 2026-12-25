@@ -1,7 +1,7 @@
 package domain
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"testing"
 
 	"GOSpeak/internal/model"
@@ -20,7 +20,7 @@ func TestDomainHandler_Update_NonOwnerForbidden(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/update", `{"domain_uuid":"`+g.UUID+`","name":"Hacked"}`, map[string]string{"X-User-UUID": "member-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("expected code 1013, got %d", code)
 	}
 }
@@ -36,7 +36,7 @@ func TestDomainHandler_Update_OwnerSuccess(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/update", `{"domain_uuid":"`+g.UUID+`","name":"Updated"}`, map[string]string{"X-User-UUID": "owner-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	var reloaded model.Domain
@@ -63,7 +63,7 @@ func TestDomainHandler_Delete_CallsHook(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/delete-with-hook", `{"domain_uuid":"`+g.UUID+`"}`, map[string]string{"X-User-UUID": "owner-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	if deleted != g.UUID {
@@ -90,7 +90,7 @@ func TestDomainHandler_Kick_AdminSuccess(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/kick", `{"domain_uuid":"`+g.UUID+`","user_uuid":"member-2"}`, map[string]string{"X-User-UUID": "admin-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	var kicked int64

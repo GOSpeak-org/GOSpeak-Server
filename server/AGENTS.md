@@ -13,7 +13,7 @@ server/
 │   ├── config/          # 环境变量解析、校验、归一化
 │   ├── model/           # GORM 实体
 │   ├── repository/      # 数据访问 + 迁移
-│   ├── service/         # 业务逻辑：按业务域垂直分包（account/domain/chat/room/infra + events/testutil），详见 internal/service/AGENTS.md
+│   ├── service/         # 业务逻辑：按业务域垂直分包（account/domain/chat/room/infra + testutil），详见 internal/service/AGENTS.md
 │   ├── handler/         # HTTP handler
 │   ├── middleware/      # 鉴权 / 域校验 / 限流 / CORS
 │   ├── router/          # 路由装配（routes/ 按模块拆分）
@@ -26,6 +26,7 @@ server/
 │   ├── protocol/        # WS 事件单一事实源
 │   ├── genprotocol/     # TS 代码生成器
 │   ├── authstate/       # JWT 黑名单 / 密钥轮换
+│   ├── authverify/      # access token 校验（HTTP/WS 共用，不依赖 gin）
 │   ├── jobs/            # 后台任务（聊天持久化、禁言到期）
 │   ├── notify/          # 通知广播
 │   ├── livekitproxy/    # LiveKit 反向代理

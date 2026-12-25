@@ -25,7 +25,7 @@ func NewUserService(userRepo *repository.UserRepository) *UserService {
 	return &UserService{userRepo: userRepo}
 }
 
-// SetTokenVersionInvalidator 注入 token 版本缓存失效回调（组合根传入 middleware.InvalidateTokenVersion）。
+// SetTokenVersionInvalidator 注入 token 版本缓存失效回调（组合根传入 authverify.InvalidateTokenVersion）。
 func (s *UserService) SetTokenVersionInvalidator(fn func(userUUID string)) {
 	s.onTokenVersionChanged = fn
 }

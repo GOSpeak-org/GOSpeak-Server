@@ -14,6 +14,6 @@
 
 ## 约束
 
-- 版本号必须与 `.github/versions/*.yaml` 的声明一致，由 `scripts/check-version.mjs` 在 CI 校验。
-- 不要在多处硬编码版本字符串；`pnpm version:check` 会抓不一致。
+- 版本号必须与根仓 `.github/versions/*.yaml` 的声明一致，由根仓 `scripts/release/check-version.mjs` 在 CI 校验。
+- 不要在多处硬编码版本字符串；monorepo 内 `pnpm version:check`（server 目录）会抓不一致。
 - `go run main.go version` 是用户可见输出，改格式要考虑脚本解析。

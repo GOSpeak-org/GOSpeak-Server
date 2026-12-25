@@ -1,14 +1,15 @@
 package domain
 
 import (
-	"GOSpeak/internal/service/events"
 	"context"
 	"errors"
 	"log"
 	"strings"
 
+	"GOSpeak/internal/bus"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 
 	"gorm.io/gorm"
@@ -29,7 +30,7 @@ type JoinRequestService struct {
 	requestRepo   *repository.DomainJoinRequestRepository
 	domainRepo    *repository.DomainRepository
 	userRepo      *repository.UserRepository
-	bus           events.CacheBus
+	bus           bus.CacheBus
 	onMemberAdded func(domainUUID, userUUID string)
 }
 
@@ -47,7 +48,7 @@ func NewJoinRequestService(
 }
 
 // SetEventBus 注入内部事件发布器：成员写入后广播失效事件（订阅方清缓存）。
-func (s *JoinRequestService) SetEventBus(b events.CacheBus) {
+func (s *JoinRequestService) SetEventBus(b bus.CacheBus) {
 	s.bus = b
 }
 
@@ -92,6 +93,19 @@ func (s *JoinRequestService) Find(domainUUID, userUUID string) (*model.DomainJoi
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
 	return req, nil
+}
+
+// FindMany 批量返回用户在给定域里的申请，按 domain_uuid 索引；没有申请记录的域不会出现在结果中。
+func (s *JoinRequestService) FindMany(userUUID string, domainUUIDs []string) (map[string]*model.DomainJoinRequest, error) {
+	rows, err := s.requestRepo.ListByUserAndDomains(userUUID, domainUUIDs)
+	if err != nil {
+		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
+	}
+	out := make(map[string]*model.DomainJoinRequest, len(rows))
+	for i := range rows {
+		out[rows[i].DomainUUID] = &rows[i]
+	}
+	return out, nil
 }
 
 // Cancel 撤销待审申请（物理删除）。
@@ -179,8 +193,8 @@ func (s *JoinRequestService) Review(domainUUID string, requestID uint, approve b
 			s.onMemberAdded(domainUUID, req.UserUUID)
 		}
 		if s.bus != nil {
-			payload := events.DomainMemberAddedPayload{DomainUUID: domainUUID, UserUUID: req.UserUUID}
-			if err := s.bus.PublishInternal(context.Background(), events.EventDomainMemberAdded, payload); err != nil {
+			payload := protocol.DomainMemberAddedPayload{DomainUUID: domainUUID, UserUUID: req.UserUUID}
+			if err := s.bus.PublishInternal(context.Background(), protocol.EventDomainMemberAdded, payload); err != nil {
 				log.Printf("[JoinRequest] publish member added: %v", err)
 			}
 		}

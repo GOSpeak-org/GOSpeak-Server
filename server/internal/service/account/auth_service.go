@@ -74,7 +74,7 @@ func NewAuthService(userRepo *repository.UserRepository, emailConfigService *Ema
 	return &AuthService{userRepo: userRepo, emailConfigService: emailConfigService, emailVerificationService: emailVerificationService}
 }
 
-// SetTokenVersionInvalidator 注入 token 版本缓存失效回调（组合根传入 middleware.InvalidateTokenVersion）。
+// SetTokenVersionInvalidator 注入 token 版本缓存失效回调（组合根传入 authverify.InvalidateTokenVersion）。
 // 所有递增 TokenVersion 的路径在写库成功后主动调用，消除缓存旧值窗口。
 func (s *AuthService) SetTokenVersionInvalidator(fn func(userUUID string)) {
 	s.onTokenVersionChanged = fn

@@ -1,7 +1,7 @@
 package domain
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -143,7 +143,7 @@ func TestDomainHandler_Create_InvalidJSON(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/create", "not-json", map[string]string{"X-User-UUID": "owner-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 2001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 2001 {
 		t.Fatalf("expected code 2001, got %d", code)
 	}
 }
@@ -154,7 +154,7 @@ func TestDomainHandler_Create_MissingName(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/create", `{}`, map[string]string{"X-User-UUID": "owner-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 2001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 2001 {
 		t.Fatalf("expected code 2001, got %d", code)
 	}
 }
@@ -165,7 +165,7 @@ func TestDomainHandler_Create_Success(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/create", `{"name":"Test Domain"}`, map[string]string{"X-User-UUID": "owner-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
@@ -186,7 +186,7 @@ func TestDomainHandler_Get_NotFound(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/get", `{"domain_uuid":"nonexistent-uuid"}`, map[string]string{"X-User-UUID": "user-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 3001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 3001 {
 		t.Fatalf("expected code 3001, got %d", code)
 	}
 }
@@ -203,7 +203,7 @@ func TestDomainHandler_Get_Success(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/get", `{"domain_uuid":"`+g.UUID+`"}`, map[string]string{"X-User-UUID": "user-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
@@ -238,7 +238,7 @@ func TestDomainHandler_Get_UsesContextDomainUUID(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
@@ -265,7 +265,7 @@ func TestDomainHandler_Leave_Success(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/leave", `{"domain_uuid":"`+g.UUID+`"}`, map[string]string{"X-User-UUID": "member-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	var count int64
@@ -292,14 +292,14 @@ func TestDomainHandler_ListPagination(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/list", `{"page":1,"page_size":2}`, map[string]string{"X-User-UUID": "user-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
 	if !ok {
 		t.Fatal("expected data object")
 	}
-	total := shared.IntCode(data["total"])
+	total := sharedtest.IntCode(data["total"])
 	if total != 3 {
 		t.Fatalf("expected total 3, got %d", total)
 	}
@@ -317,7 +317,7 @@ func TestDomainHandler_Delete_NotOwner(t *testing.T) {
 	// non-owner tries to delete
 	w := postDomainJSON(t, router, "/api/v1/domain/delete", `{"domain_uuid":"`+g.UUID+`"}`, map[string]string{"X-User-UUID": "not-owner"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("expected code 1013 (FORBIDDEN), got %d", code)
 	}
 }
@@ -333,7 +333,7 @@ func TestDomainHandler_Delete_OwnerSuccess(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/delete", `{"domain_uuid":"`+g.UUID+`"}`, map[string]string{"X-User-UUID": "owner-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	var count int64
@@ -360,7 +360,7 @@ func TestDomainHandler_Kick_NotAdmin(t *testing.T) {
 	w := postDomainJSON(t, router, "/api/v1/domain/kick", `{"domain_uuid":"`+g.UUID+`","user_uuid":"member-2"}`, map[string]string{"X-User-UUID": "member-1"})
 	resp := parseDomainResp(t, w.Body.String())
 	// Expect FORBIDDEN (1013) since member-1 is not owner/admin
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("expected code 1013 (FORBIDDEN), got %d", code)
 	}
 }
@@ -382,7 +382,7 @@ func TestDomainHandler_Members_Success(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/members", `{"domain_uuid":"`+g.UUID+`"}`, map[string]string{"X-User-UUID": "user-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
@@ -438,7 +438,7 @@ func TestDomainHandler_MyDomains_BatchDetails(t *testing.T) {
 
 	w := postDomainJSON(t, router, "/api/v1/domain/my-domains", `{}`, map[string]string{"X-User-UUID": "member-1"})
 	resp := parseDomainResp(t, w.Body.String())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	rows, ok := resp["data"].([]interface{})
@@ -466,10 +466,10 @@ func TestDomainHandler_MyDomains_BatchDetails(t *testing.T) {
 	if g1Detail["name"] != "G1" {
 		t.Fatalf("expected g1 name G1, got %v", g1Detail["name"])
 	}
-	if shared.IntCode(g1Detail["member_count"]) != 3 {
+	if sharedtest.IntCode(g1Detail["member_count"]) != 3 {
 		t.Fatalf("expected g1 member_count 3, got %v", g1Detail["member_count"])
 	}
-	if shared.IntCode(g1Detail["room_count"]) != 2 {
+	if sharedtest.IntCode(g1Detail["room_count"]) != 2 {
 		t.Fatalf("expected g1 room_count 2, got %v", g1Detail["room_count"])
 	}
 
@@ -477,7 +477,7 @@ func TestDomainHandler_MyDomains_BatchDetails(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected detail for %s, got %v", g2.UUID, byUUID)
 	}
-	if shared.IntCode(g2Detail["member_count"]) != 2 || shared.IntCode(g2Detail["room_count"]) != 1 {
+	if sharedtest.IntCode(g2Detail["member_count"]) != 2 || sharedtest.IntCode(g2Detail["room_count"]) != 1 {
 		t.Fatalf("expected g2 member_count 2 room_count 1, got %v/%v", g2Detail["member_count"], g2Detail["room_count"])
 	}
 }

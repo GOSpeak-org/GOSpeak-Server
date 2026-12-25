@@ -13,10 +13,9 @@
 | `chat` | 消息、会话、公告与禁言 | `message_service` `message_history` `message_mutation` `message_jobs` `conversation_service` `announcement_service` `mute_service` |
 | `room` | 房间、房间布局与 SFU 配置 | `room_service` `room_layout_service` `sfu_service` `sfu_config_service` |
 | `infra` | 存储配置与系统更新 | `storage_service` `system_update_service` |
-| `events` | 内部事件常量与 payload 别名（`internal/protocol` 的单一事实源出口）+ 共享 `CacheBus` 接口 | `events.go` |
 | `testutil` | 子包测试共用的断言辅助（不参与生产构建） | `errors.go` |
 
-依赖方向单向：`chat → domain → account`，`room` / `infra` 独立；`events` 与 `testutil` 无业务依赖。**禁止反向 import**，跨子包引用领域事实通过构造函数注入，不直接调对包子函数。
+依赖方向单向：`chat → domain → account`，`room` / `infra` 独立；`testutil` 无业务依赖。**禁止反向 import**，跨子包引用领域事实通过构造函数注入，不直接调对包子函数。
 
 ## 约定
 
@@ -24,7 +23,7 @@
 - **不感知 HTTP**：禁止 import `gin`、禁止出现 `*gin.Context`。需要请求上下文时传 `context.Context`。
 - **跨表写入用事务**：邀请码兑换 + 入域等必须原子（见 repository `tx.go`）。
 - **领域规则写在这里**，不要固化进 repository 的 SQL，也不要在 handler 里判断。
-- **事件常量**：`events` 子包只是 `internal/protocol` 的别名，新代码直接引用 `protocol.EventXxx`，不要新增字符串字面量。
+- **事件常量**：直接引用 `internal/protocol.EventXxx` 与 `protocol.*Payload`（单一事实源），不要新增字符串字面量；内部缓存失效总线用 `internal/bus.CacheBus`。
 - **异步任务**走 `internal/jobs`（聊天持久化 `ChatPersister`、禁言到期扫描），service 只暴露接口。
 
 ## 易错点

@@ -1,15 +1,16 @@
 package account
 
 import (
-	"GOSpeak/internal/service/events"
 	"context"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
 
+	"GOSpeak/internal/bus"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 
 	"github.com/casbin/casbin/v2"
@@ -25,7 +26,7 @@ type PermissionService struct {
 	// 缓存：roleName → permission codes
 	cache   map[string]map[string]struct{}
 	cacheMu sync.RWMutex
-	bus     events.CacheBus
+	bus     bus.CacheBus
 }
 
 func NewPermissionService(permRepo *repository.PermissionRepository, adapter casbinpersist.Adapter) (*PermissionService, error) {
@@ -47,7 +48,7 @@ func NewPermissionService(permRepo *repository.PermissionRepository, adapter cas
 	}, nil
 }
 
-func (s *PermissionService) SetEventBus(b events.CacheBus) {
+func (s *PermissionService) SetEventBus(b bus.CacheBus) {
 	s.bus = b
 }
 
@@ -151,8 +152,8 @@ func (s *PermissionService) SyncRolePermissions(roleName string, permCodes []str
 	s.cache[roleName] = set
 	s.cacheMu.Unlock()
 	if s.bus != nil {
-		if err := s.bus.PublishInternal(context.Background(), events.EventPermissionsInvalidated,
-			events.PermissionsInvalidatedPayload{Role: roleName}); err != nil {
+		if err := s.bus.PublishInternal(context.Background(), protocol.EventPermissionsInvalidated,
+			protocol.PermissionsInvalidatedPayload{Role: roleName}); err != nil {
 			log.Printf("[Permission] publish invalidate: %v", err)
 		}
 	}

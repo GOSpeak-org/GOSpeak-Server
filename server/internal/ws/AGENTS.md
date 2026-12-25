@@ -30,6 +30,7 @@ WebSocket 基础设施：HTTP→WS 升级、鉴权、连接生命周期、扇出
 
 ## 约束
 
+- access token 校验调用 `internal/authverify`；禁止 import `internal/middleware`（Gin 层）。
 - Origin：`AllowedOrigins` 为空时只允许与请求 Host 同源；含 `*` 才放开。生产不要留 `*`。
 - 广播房间名必须是复合键（`pkg.RoomKey`），不要拼裸字符串。
 - 上下行业务事件名一律来自 `protocol` 常量。

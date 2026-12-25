@@ -39,7 +39,7 @@ type messageNonceKey struct {
 }
 
 type messageNonceReservation struct {
-	dto       *MessageDTO
+	dto       *protocol.MessageDTO
 	expiresAt time.Time
 }
 
@@ -52,8 +52,7 @@ type nonceShard struct {
 	reservations map[messageNonceKey]messageNonceReservation
 }
 
-// MessageDTO 与 MessageActor 下沉到 internal/pkg/message，signal 层不再反向依赖 service。
-type MessageDTO = message.DTO
+// MessageActor 下沉到 internal/pkg/message，signal 层不再反向依赖 service。
 type MessageActor = message.Actor
 
 // DomainMemberChecker verifies a user belongs to a room's owning domain.
@@ -134,7 +133,7 @@ func (s *MessageService) SetSyncWriteAllowed(allowed bool) {
 // enrichAuthorInfo fills AuthorName and AuthorAvatar for a batch of MessageDTOs.
 
 // enrichAuthorInfo fills AuthorName and AuthorAvatar for a batch of MessageDTOs.
-func (s *MessageService) enrichAuthorInfo(items []MessageDTO) {
+func (s *MessageService) enrichAuthorInfo(items []protocol.MessageDTO) {
 	if s.userRepo == nil {
 		return
 	}
@@ -172,7 +171,7 @@ func (s *MessageService) SetEventBus(b MessageEventBus) {
 	s.bus = b
 }
 
-// messageDTOFromModel 是 model.Message → MessageDTO 的唯一转换出口。
+// messageDTOFromModel 是 model.Message → protocol.MessageDTO 的唯一转换出口。
 //
 // 统一原因：房间历史、断线增量、搜索、私聊历史此前各自内联一份字段拷贝，
 // 靠人肉同步字段集合，已经出现私聊历史漏填 ClientNonce 的偏差——前端按
@@ -181,13 +180,13 @@ func (s *MessageService) SetEventBus(b MessageEventBus) {
 //   - ClientNonce 一律回填（前端按 uuid + client_nonce 双键去重，R3-3）；
 //   - AuthorName / AuthorAvatar / Mentions 需要查库批量补全，由调用方 enrich，
 //     不放进纯转换，避免历史路径退化为逐条查询的 N+1。
-func messageDTOFromModel(m *model.Message) MessageDTO {
+func messageDTOFromModel(m *model.Message) protocol.MessageDTO {
 	deleted := m.DeletedAt.Valid
 	content := m.Content
 	if deleted {
 		content = ""
 	}
-	return MessageDTO{
+	return protocol.MessageDTO{
 		UUID:        m.UUID,
 		RoomUUID:    m.RoomUUID,
 		AuthorID:    m.AuthorID,
@@ -212,7 +211,7 @@ func messageDTOFromModel(m *model.Message) MessageDTO {
 //   - **Mentions 取已落库那份**（ListMentions）而不是本次入参：重试请求的
 //     mentions 可能与首次不同（前端多传/少传），DTO 必须反映**真实落库**的
 //     提及关系，否则 UI 高亮与实际数据不一致。
-func (s *MessageService) dtoFromPersisted(m *model.Message) *MessageDTO {
+func (s *MessageService) dtoFromPersisted(m *model.Message) *protocol.MessageDTO {
 	if m == nil {
 		return nil
 	}
@@ -232,11 +231,11 @@ func (s *MessageService) dtoFromPersisted(m *model.Message) *MessageDTO {
 // enrichAuthorDTO fills a single DTO's author display fields in place, so
 // live broadcasts (message:created / message:updated) match the enriched
 // history payloads.
-func (s *MessageService) enrichAuthorDTO(dto *MessageDTO) {
+func (s *MessageService) enrichAuthorDTO(dto *protocol.MessageDTO) {
 	if dto == nil {
 		return
 	}
-	items := []MessageDTO{*dto}
+	items := []protocol.MessageDTO{*dto}
 	s.enrichAuthorInfo(items)
 	*dto = items[0]
 }
@@ -269,8 +268,8 @@ func (s *MessageService) requireDomainMembership(room *model.Room, actor Message
 }
 
 // Send creates and broadcasts a new text message, then enqueues async persist.
-// Returns the MessageDTO on success.
-func (s *MessageService) Send(roomUUID string, actor MessageActor, content, replyTo, clientNonce string, mentions []string) (*MessageDTO, error) {
+// Returns the protocol.MessageDTO on success.
+func (s *MessageService) Send(roomUUID string, actor MessageActor, content, replyTo, clientNonce string, mentions []string) (*protocol.MessageDTO, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, pkg.NewAppError(pkg.INVALID_PARAMS, "content is required")
@@ -317,10 +316,10 @@ func (s *MessageService) Send(roomUUID string, actor MessageActor, content, repl
 	// 若不跳过，WHERE client_nonce = '' 会把所有无 nonce 的消息互相命中。
 	now := time.Now().UTC()
 	var msgUUID string
-	var dto *MessageDTO
+	var dto *protocol.MessageDTO
 	buildDTO := func() {
 		msgUUID = uuid.New().String()
-		dto = &MessageDTO{
+		dto = &protocol.MessageDTO{
 			UUID:        msgUUID,
 			RoomUUID:    roomUUID,
 			AuthorID:    actor.Identity,
@@ -441,7 +440,7 @@ func (s *MessageService) persistMessageSync(msgUUID, roomUUID, authorID, authorU
 }
 
 // cloneMessageDTO 避免调用方修改共享占位 DTO（例如重试响应被 handler 二次加工）。
-func cloneMessageDTO(dto *MessageDTO) *MessageDTO {
+func cloneMessageDTO(dto *protocol.MessageDTO) *protocol.MessageDTO {
 	if dto == nil {
 		return nil
 	}

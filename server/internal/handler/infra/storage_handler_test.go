@@ -1,7 +1,7 @@
 package infra
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -118,7 +118,7 @@ func TestUpload_RejectsForeignObjectKey(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	resp := decodeStorageResponse(t, rec.Body.Bytes())
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("expected 1013 for foreign object key, got %d: %s", code, resp["msg"])
 	}
 	// 被拒绝的请求不能落盘。
@@ -138,7 +138,7 @@ func TestUpload_AcceptsOwnedObjectKey(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	resp := decodeStorageResponse(t, rec.Body.Bytes())
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected success for owned object key, got %d: %s", code, resp["msg"])
 	}
 
@@ -164,7 +164,7 @@ func TestConfirmUpload_Ownership(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	resp := decodeStorageResponse(t, rec.Body.Bytes())
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("expected 1013 for foreign object key, got %d: %s", code, resp["msg"])
 	}
 }
@@ -194,7 +194,7 @@ func TestUpload_RejectsHugeBody(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	resp := decodeStorageResponse(t, rec.Body.Bytes())
-	if code := shared.IntCode(resp["code"]); code != 8103 {
+	if code := sharedtest.IntCode(resp["code"]); code != 8103 {
 		t.Fatalf("expected 8103 for oversized upload, got %d: %s", code, resp["msg"])
 	}
 	if rec.Code != http.StatusBadRequest {
@@ -219,7 +219,7 @@ func TestPresignUpload_RejectsInvalidCategory(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	resp := decodeStorageResponse(t, rec.Body.Bytes())
-	if code := shared.IntCode(resp["code"]); code != 2001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 2001 {
 		t.Fatalf("expected 2001 for invalid category, got %d: %s", code, resp["msg"])
 	}
 }

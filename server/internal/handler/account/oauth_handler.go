@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"GOSpeak/internal/authverify"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/pkg/oauth"
@@ -202,7 +203,7 @@ func (h *OAuthHandler) Callback(c *gin.Context) {
 		if claims == nil {
 			// callback 是公开路由：bind 流程用 access cookie 恢复身份后再校验。
 			if authCookie, err := c.Request.Cookie(h.cookie.AccessName); err == nil {
-				claims, _ = middleware.VerifyToken(authCookie.Value)
+				claims, _ = authverify.VerifyAccessToken(authCookie.Value)
 			}
 		}
 		if claims == nil || claims.UserUUID == "" {

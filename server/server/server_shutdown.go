@@ -20,7 +20,7 @@ type shutdownDeps struct {
 	signalHub             *signal.Hub
 	wsUpgrader            *ws.Upgrader
 	auditSvc              *audit.Service
-	closeEventBus         func()
+	closeRuntime          func() error
 	stopMuteExpiryScanner func()
 }
 
@@ -54,7 +54,9 @@ func runGracefulShutdown(deps shutdownDeps) {
 	// 4) close event bus last
 	authstate.StopKeyRotationLoop()
 	logger.WithComponent("EventBus").Info("closing event bus")
-	deps.closeEventBus()
+	if err := deps.closeRuntime(); err != nil {
+		logger.WithComponent("EventBus").Errorf("close runtime: %v", err)
+	}
 	logger.WithComponent("EventBus").Info("closed")
 
 	// 6) 最后排空审计队列，确保已入队记录落库

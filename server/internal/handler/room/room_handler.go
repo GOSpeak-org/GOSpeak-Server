@@ -14,15 +14,15 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/service/account"
 	"GOSpeak/internal/service/domain"
-	"GOSpeak/internal/service/events"
 	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 )
 
-// cacheBus 发布内部事件（与 service 层同形，事件名常量定义在 service/events.go）。
+// cacheBus 发布内部事件（与 service 层同形，事件名常量定义在 internal/protocol）。
 type cacheBus interface {
 	PublishInternal(ctx context.Context, event string, payload interface{}) error
 }
@@ -46,7 +46,7 @@ func (h *RoomHandler) notifyRoomListChanged(domainUUID string) {
 		return
 	}
 	payload := map[string]string{"domain_uuid": domainUUID}
-	if err := h.eventBus.PublishInternal(context.Background(), events.EventRoomListChanged, payload); err != nil {
+	if err := h.eventBus.PublishInternal(context.Background(), protocol.EventRoomListChanged, payload); err != nil {
 		logger.WithComponent("Room").Warnf("publish room list changed: %v", err)
 	}
 }

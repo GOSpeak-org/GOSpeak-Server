@@ -50,9 +50,7 @@ jobs:
               - 'test/**'
             ci:
               - '.github/**'
-              - 'deploy/**'
               - 'scripts/**'
-              - 'Dockerfile'
 
   lint:
     name: Lint (go vet)
@@ -63,10 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Deploy config guard (env 与 livekit.yaml 一致性)
-        # 防止把 LiveKit 密钥硬编码回 livekit.yaml，或让 .env 与注入表达式脱节。
-        # 校验逻辑单一来源在 deploy/init.sh --check，本地可直接复跑。
-        run: ./deploy/init.sh --check
+      # deploy/ 与部署一致性校验在 monorepo 根仓，由根 CI 运行 ./deploy/init.sh --check。
       # 模块缓存与编译缓存统一由 go-build-cache 接管（setup-go 自带缓存无法
       # 区分完整/残缺缓存，被取消的 job 会留下半成品毒害后续所有 run）。
       - uses: actions/setup-go@v7
@@ -145,32 +140,6 @@ jobs:
           CGO_ENABLED: 1
         run: go test -race ./internal/signal/... ./internal/ws/... ./internal/bus/... -count=1
 
-  test-scripts:
-    name: Test CI Scripts (node --test)
-    # scripts/ 下的辅助脚本此前没有任何 CI 覆盖，导致 check-version 与
-    # build-changelog 的单测长期处于失效状态却无人发现。
-    needs: changes
-    if: >-
-      ${{ !cancelled() &&
-          (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' ||
-           needs.changes.outputs.ci == 'true' || needs.changes.outputs.js == 'true' ||
-           needs.changes.outputs.go == 'true') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/pnpm-install
-      - name: Script unit tests
-        run: node --test scripts/*.test.mjs
-      - name: Release naming self-check (server)
-        run: |
-          set -euo pipefail
-          test "$(node scripts/release-naming.mjs tag server 1.0.0)" = "gospeak-server-v1.0.0"
-          test "$(node scripts/release-naming.mjs artifact server 1.0.0 linux amd64)" = "gospeak-server-v1.0.0-linux-amd64"
-          test "$(node scripts/release-naming.mjs checksum server 1.0.0)" = "SHA256SUMS-gospeak-server-v1.0.0.txt"
-      - name: Version consistency (server)
-        run: node scripts/check-version.mjs . "" server
 
   protocol-check:
     name: Protocol gen-diff
@@ -222,7 +191,7 @@ jobs:
     name: CI Gate
     if: always()
     # 只聚合 Server 仓自身的 job；JS / 桌面 / 移动端检查已拆到 Client 仓。
-    needs: [lint, test-server, test-server-race, test-scripts, protocol-check, workflow-lint]
+    needs: [lint, test-server, test-server-race, protocol-check, workflow-lint]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required checks
@@ -231,7 +200,6 @@ jobs:
           PROTOCOL_CHECK_RESULT: ${{ needs.protocol-check.result }}
           TEST_SERVER_RESULT: ${{ needs.test-server.result }}
           TEST_SERVER_RACE_RESULT: ${{ needs.test-server-race.result }}
-          TEST_SCRIPTS_RESULT: ${{ needs.test-scripts.result }}
           WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
         run: |
           set -euo pipefail
@@ -240,7 +208,7 @@ jobs:
             echo "required protocol gen-diff check did not pass: $PROTOCOL_CHECK_RESULT" >&2
             exit 1
           fi
-          for result in "$LINT_RESULT" "$TEST_SERVER_RESULT" "$TEST_SERVER_RACE_RESULT" "$TEST_SCRIPTS_RESULT" "$WORKFLOW_LINT_RESULT"; do
+          for result in "$LINT_RESULT" "$TEST_SERVER_RESULT" "$TEST_SERVER_RACE_RESULT" "$WORKFLOW_LINT_RESULT"; do
             case "$result" in
               success|skipped) ;;
               *) echo "required CI job failed: $result" >&2; exit 1 ;;

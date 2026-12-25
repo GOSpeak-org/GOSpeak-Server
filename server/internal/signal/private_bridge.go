@@ -2,7 +2,6 @@ package signal
 
 import (
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/pkg/message"
 	"GOSpeak/internal/policy"
 	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/ws"
@@ -11,7 +10,7 @@ import (
 // conversationSender abstracts private chat operations for the signal layer.
 // Satisfied by *service.ConversationService.
 type conversationSender interface {
-	SendDirect(senderIdentity, targetIdentity, content, clientNonce string) (*message.DTO, error)
+	SendDirect(senderIdentity, targetIdentity, content, clientNonce string) (*protocol.MessageDTO, error)
 }
 
 // privateSendPayload 定义已收编至 protocol（PrivateSendPayload）。

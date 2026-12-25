@@ -1,64 +1,47 @@
 package infra
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"runtime"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/shirou/gopsutil/v3/cpu"
-	"github.com/shirou/gopsutil/v3/disk"
 
-	"GOSpeak/internal/config"
+	"GOSpeak/internal/health"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
-	gpsignal "GOSpeak/internal/signal"
 )
 
-// InfraStats 抽象 DB/EventBus 统计来源，handler 不再直接依赖基础设施包。
-type InfraStats interface {
-	DBStats() sql.DBStats
-	DBPing() error
-	AuthStoreBackend() string
-	BusMode() string
-	BusConnected() bool
-	BusInstanceID() string
-	BusDroppedPublish() uint64
-}
-
-// MonitorHandler 服务监控 SSE 处理器
+// MonitorHandler 服务监控 SSE 处理器：只负责 HTTP/SSE 传输与流生命周期，
+// 采集逻辑与 TTL 缓存由 health.Collector 提供（与 Prometheus /metrics 共用）。
 type MonitorHandler struct {
-	startTime  time.Time
-	signalHub  *gpsignal.Hub
-	stats      InfraStats
-	dbPath     string
-	cpuSampler *cpuSampler
+	collector *health.Collector
 
-	collectMu sync.Mutex
-	lastSnap  HealthSnapshot
-	lastAt    time.Time
+	// closeOnce/closeCh 用于优雅关闭时主动结束 SSE 长连接：http.Server.Shutdown
+	// 会等所有活跃 handler 返回，否则每个打开的监控标签页都会把关闭拖到超时。
+	closeOnce sync.Once
+	closeCh   chan struct{}
 }
 
-// healthSnapshotTTL 让多个 SSE 连接与 Prometheus 抓取共享同一份采集结果，
-// 避免每个 admin 标签页每 2s 各跑一次 disk.Usage/DBPing/全量成员统计。
-const healthSnapshotTTL = time.Second
-
-func NewMonitorHandler(signalHub *gpsignal.Hub, cfg *config.Config, stats InfraStats) *MonitorHandler {
-	h := &MonitorHandler{
-		startTime: time.Now(),
-		signalHub: signalHub,
-		stats:     stats,
-		dbPath:    cfg.DBPath,
+func NewMonitorHandler(collector *health.Collector) *MonitorHandler {
+	return &MonitorHandler{
+		collector: collector,
+		closeCh:   make(chan struct{}),
 	}
-	h.cpuSampler = newCPUSampler()
-	return h
+}
+
+// CloseStreams 让所有正在推送的 SSE 监控流立即返回，供 server Shutdown 钩子调用。
+// 可重复调用（幂等）。
+func (h *MonitorHandler) CloseStreams() {
+	h.closeOnce.Do(func() {
+		if h.closeCh != nil {
+			close(h.closeCh)
+		}
+	})
 }
 
 // HealthStream SSE 流式推送服务健康指标
@@ -83,7 +66,7 @@ func (h *MonitorHandler) HealthStream(c *gin.Context) {
 	c.Writer.Flush()
 
 	// 连接建立立即推送一次，避免前端空窗
-	snap0 := h.Collect()
+	snap0 := h.collect()
 	if data0, err := json.Marshal(snap0); err != nil {
 		log.Printf("[Monitor] marshal initial snapshot failed: %v", err)
 	} else {
@@ -100,8 +83,11 @@ func (h *MonitorHandler) HealthStream(c *gin.Context) {
 		select {
 		case <-clientGone:
 			return
+		case <-h.closeCh:
+			// 服务端正在关闭：立刻返回让 http.Server.Shutdown 尽快收敛。
+			return
 		case <-ticker.C:
-			snap := h.Collect()
+			snap := h.collect()
 			data, err := json.Marshal(snap)
 			if err != nil {
 				log.Printf("[Monitor] marshal snapshot failed: %v", err)
@@ -115,183 +101,9 @@ func (h *MonitorHandler) HealthStream(c *gin.Context) {
 	}
 }
 
-// HealthSnapshot 是监控面板与 Prometheus 适配共用的只读快照。
-type HealthSnapshot struct {
-	Timestamp string `json:"timestamp"`
-	Uptime    string `json:"uptime"`
-
-	// Go runtime
-	NumGoroutine  int     `json:"num_goroutine"`
-	NumCPU        int     `json:"num_cpu"`
-	AllocMB       float64 `json:"alloc_mb"`
-	TotalAllocMB  float64 `json:"total_alloc_mb"`
-	SysMB         float64 `json:"sys_mb"`
-	NumGC         uint32  `json:"num_gc"`
-	HeapObjects   uint64  `json:"heap_objects"`
-	GCPauseMs     float64 `json:"gc_pause_ms"`
-	GCCPUFraction float64 `json:"gc_cpu_fraction"`
-
-	// 进程/系统
-	PID         int     `json:"pid"`
-	CPUPercent  float64 `json:"cpu_percent"`
-	DiskUsedMB  float64 `json:"disk_used_mb"`
-	DiskTotalMB float64 `json:"disk_total_mb"`
-	DiskPercent float64 `json:"disk_percent"`
-
-	// 业务
-	HubRoomCount        int    `json:"hub_room_count"`
-	HubParticipantCount int    `json:"hub_participant_count"`
-	HubOnlineUserCount  int    `json:"hub_online_user_count"`
-	WSClientDropped     uint64 `json:"ws_client_dropped"`
-
-	// DB 连接池
-	DBConnected      bool  `json:"db_connected"`
-	DBInUse          int   `json:"db_in_use"`
-	DBIdle           int   `json:"db_idle"`
-	DBMaxOpen        int   `json:"db_max_open"`
-	DBWaitCount      int64 `json:"db_wait_count"`
-	DBWaitDurationMs int64 `json:"db_wait_duration_ms"`
-
-	// EventBus
-	EventBusMode           string `json:"eventbus_mode"`
-	EventBusConnected      bool   `json:"eventbus_connected"`
-	EventBusInstanceID     string `json:"eventbus_instance_id"`
-	EventBusDroppedPublish uint64 `json:"eventbus_dropped_publish"`
-
-	// Shared multi-instance backends
-	AuthStoreBackend string `json:"auth_store_backend"`
-}
-
-// Collect 返回当前健康快照（短 TTL 复用，多个订阅者共享一份采集结果）。
-func (h *MonitorHandler) Collect() HealthSnapshot {
-	h.collectMu.Lock()
-	defer h.collectMu.Unlock()
-	if !h.lastAt.IsZero() && time.Since(h.lastAt) < healthSnapshotTTL {
-		return h.lastSnap
+func (h *MonitorHandler) collect() health.Snapshot {
+	if h.collector == nil {
+		return health.Snapshot{}
 	}
-	h.lastSnap = h.collectUncached()
-	h.lastAt = time.Now()
-	return h.lastSnap
-}
-
-func (h *MonitorHandler) collectUncached() HealthSnapshot {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-
-	now := time.Now()
-	snap := HealthSnapshot{
-		Timestamp:     now.Format("15:04:05"),
-		Uptime:        time.Since(h.startTime).Truncate(time.Second).String(),
-		NumGoroutine:  runtime.NumGoroutine(),
-		NumCPU:        runtime.NumCPU(),
-		AllocMB:       roundMB(m.Alloc),
-		TotalAllocMB:  roundMB(m.TotalAlloc),
-		SysMB:         roundMB(m.Sys),
-		NumGC:         m.NumGC,
-		HeapObjects:   m.HeapObjects,
-		GCPauseMs:     float64(m.PauseTotalNs) / 1e6,
-		GCCPUFraction: m.GCCPUFraction,
-		PID:           os.Getpid(),
-		CPUPercent:    h.cpuSampler.percent(),
-	}
-
-	// 磁盘：取 DB 文件所在分区使用率
-	if path := h.dbPath; path != "" {
-		if stat, err := disk.Usage(filepath2Dir(path)); err == nil {
-			snap.DiskUsedMB = roundMB(uint64(stat.Used))
-			snap.DiskTotalMB = roundMB(uint64(stat.Total))
-			snap.DiskPercent = round2(stat.UsedPercent)
-		}
-	}
-
-	// 信令面业务统计
-	if h.signalHub != nil {
-		hs := h.signalHub.GetStats()
-		snap.HubRoomCount = hs.RoomCount
-		snap.HubParticipantCount = hs.ParticipantCount
-		snap.HubOnlineUserCount = hs.OnlineUserCount
-		snap.WSClientDropped = hs.WSClientDropped
-	}
-
-	// 基础设施统计由组合根注入，handler 不感知具体实现。
-	if h.stats != nil {
-		st := h.stats.DBStats()
-		snap.DBInUse = st.InUse
-		snap.DBIdle = st.Idle
-		snap.DBMaxOpen = st.MaxOpenConnections
-		snap.DBWaitCount = st.WaitCount
-		snap.DBWaitDurationMs = st.WaitDuration.Milliseconds()
-		if h.stats.DBPing() == nil {
-			snap.DBConnected = true
-		}
-
-		snap.EventBusMode = h.stats.BusMode()
-		snap.EventBusConnected = h.stats.BusConnected()
-		snap.EventBusInstanceID = h.stats.BusInstanceID()
-		snap.EventBusDroppedPublish = h.stats.BusDroppedPublish()
-
-		snap.AuthStoreBackend = h.stats.AuthStoreBackend()
-	}
-
-	return snap
-}
-
-func roundMB(bytes uint64) float64 {
-	return float64(int(float64(bytes)/1024/1024*100)) / 100
-}
-
-func round2(v float64) float64 {
-	return float64(int(v*100)) / 100
-}
-
-// filepath2Dir 取路径所在目录，路径不存在时回退到当前目录。
-func filepath2Dir(path string) string {
-	for i := len(path) - 1; i >= 0; i-- {
-		if path[i] == os.PathSeparator {
-			return path[:i]
-		}
-	}
-	return "."
-}
-
-// cpuSampler 后台定期采样整机 CPU 使用率，collect 只读缓存值，避免阻塞 SSE。
-type cpuSampler struct {
-	mu   sync.RWMutex
-	pct  float64
-	stop chan struct{}
-}
-
-func newCPUSampler() *cpuSampler {
-	s := &cpuSampler{stop: make(chan struct{})}
-	go s.loop()
-	return s
-}
-
-func (s *cpuSampler) loop() {
-	// 首次采样填充初值
-	if pcts, err := cpu.Percent(time.Second, false); err == nil && len(pcts) > 0 {
-		s.mu.Lock()
-		s.pct = round2(pcts[0])
-		s.mu.Unlock()
-	}
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.stop:
-			return
-		case <-ticker.C:
-			if pcts, err := cpu.Percent(time.Second, false); err == nil && len(pcts) > 0 {
-				s.mu.Lock()
-				s.pct = round2(pcts[0])
-				s.mu.Unlock()
-			}
-		}
-	}
-}
-
-func (s *cpuSampler) percent() float64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.pct
+	return h.collector.Collect()
 }

@@ -47,6 +47,12 @@ func (h *Hub) GetStats() HubStats {
 	return st
 }
 
+// SignalStats 以原始数值返回信令面统计，供 handler 侧窄接口消费（不暴露 HubStats 结构）。
+func (h *Hub) SignalStats() (roomCount, participantCount, onlineUserCount int, wsClientDropped uint64) {
+	st := h.GetStats()
+	return st.RoomCount, st.ParticipantCount, st.OnlineUserCount, st.WSClientDropped
+}
+
 func (h *Hub) GetSFURooms() []RoomInfo {
 	h.mu.RLock()
 	result := make([]RoomInfo, 0, len(h.rooms))

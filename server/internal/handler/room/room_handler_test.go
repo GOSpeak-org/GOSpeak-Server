@@ -1,7 +1,7 @@
 package room
 
 import (
-	"GOSpeak/internal/handler/shared"
+	sharedtest "GOSpeak/internal/handler/shared/testutil"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +74,7 @@ func TestRoomHandler_List_FiltersDomainUUID(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
@@ -123,7 +123,7 @@ func TestRoomHandler_List_InvalidJSONRejected(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 2001 {
+	if code := sharedtest.IntCode(resp["code"]); code != 2001 {
 		t.Fatalf("expected code 2001, got %d: %s", code, resp["msg"])
 	}
 }
@@ -175,7 +175,7 @@ func TestRoomHandler_Create_PersistsDomainUUID(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
@@ -251,7 +251,7 @@ func TestRoomHandler_List_NoDomainUUID_OnlyPlatformRooms(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 0 {
+	if code := sharedtest.IntCode(resp["code"]); code != 0 {
 		t.Fatalf("expected code 0, got %d: %s", code, resp["msg"])
 	}
 	data, ok := resp["data"].(map[string]interface{})
@@ -300,7 +300,7 @@ func TestRoomHandler_Create_RejectsNonDomainMember(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("expected 1013 for non-member create, got %d: %s", code, resp["msg"])
 	}
 }
@@ -337,7 +337,7 @@ func TestRoomHandler_List_RejectsNonDomainMember(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if code := shared.IntCode(resp["code"]); code != 1013 {
+	if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 		t.Fatalf("expected 1013 for non-member list, got %d: %s", code, resp["msg"])
 	}
 }
@@ -391,7 +391,7 @@ func TestRoomHandler_CRUD_RejectsNonDomainMember(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 				t.Fatalf("decode response: %v", err)
 			}
-			if code := shared.IntCode(resp["code"]); code != 1013 {
+			if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 				t.Fatalf("expected 1013 for non-member %s, got %d: %s", tt.name, code, resp["msg"])
 			}
 		})
@@ -458,7 +458,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if code := shared.IntCode(resp["code"]); code != 1013 {
+		if code := sharedtest.IntCode(resp["code"]); code != 1013 {
 			t.Fatalf("expected 1013 for member delete, got %d: %s", code, resp["msg"])
 		}
 	})
@@ -469,7 +469,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if code := shared.IntCode(resp["code"]); code != 0 {
+		if code := sharedtest.IntCode(resp["code"]); code != 0 {
 			t.Fatalf("expected 0 for owner delete, got %d: %s", code, resp["msg"])
 		}
 	})
@@ -480,7 +480,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if code := shared.IntCode(resp["code"]); code != 0 {
+		if code := sharedtest.IntCode(resp["code"]); code != 0 {
 			t.Fatalf("expected 0 for admin delete, got %d: %s", code, resp["msg"])
 		}
 	})
@@ -491,7 +491,7 @@ func TestRoomHandler_Delete_RequiresManagePermission(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if code := shared.IntCode(resp["code"]); code != 0 {
+		if code := sharedtest.IntCode(resp["code"]); code != 0 {
 			t.Fatalf("expected 0 for creator delete, got %d: %s", code, resp["msg"])
 		}
 	})

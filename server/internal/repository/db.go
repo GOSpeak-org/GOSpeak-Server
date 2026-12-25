@@ -115,39 +115,7 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	setDB(db)
 	globalDBType = dbType
 
-	if err := migrateOldSFUConfig(db); err != nil {
-		return nil, err
-	}
-	if err := migrateStorageConfigSchema(db); err != nil {
-		return nil, err
-	}
-	if err := migrateBotTokensSchema(db); err != nil {
-		return nil, err
-	}
-	if err := migrateEmailVerificationCodesSchema(db); err != nil {
-		return nil, err
-	}
-
-	if err := autoMigrate(); err != nil {
-		return nil, err
-	}
-
-	if err := migrateUserSearchIndexes(db, dbType); err != nil {
-		return nil, err
-	}
-	if err := migrateMessageAuthorUUID(db); err != nil {
-		return nil, err
-	}
-
-	if err := migrateDomainCUID2(db); err != nil {
-		return nil, err
-	}
-
-	if err := migrateRoomPasswords(db); err != nil {
-		return nil, err
-	}
-
-	if err := migrateVoiceRoomLimit(db); err != nil {
+	if err := runStartupMigrations(db, dbType); err != nil {
 		return nil, err
 	}
 

@@ -93,41 +93,6 @@ func TestPermissionGranted_FallsBackToRoleChecker(t *testing.T) {
 	}
 }
 
-func TestVerifyToken_AcceptsAccess(t *testing.T) {
-	access, err := pkg.GenerateToken("alice", "Alice", "uuid-alice", "user", 1)
-	if err != nil {
-		t.Fatalf("GenerateToken: %v", err)
-	}
-	if _, code := VerifyToken(access); code != pkg.SUCCESS {
-		t.Fatalf("expected access token accepted, got code=%d", code)
-	}
-}
-
-func TestVerifyToken_RejectsMissingUserUUID(t *testing.T) {
-	access, err := pkg.GenerateToken("alice", "Alice", "", "user", 1)
-	if err != nil {
-		t.Fatalf("GenerateToken: %v", err)
-	}
-	if _, code := VerifyToken(access); code != pkg.TOKEN_WRONG {
-		t.Fatalf("expected access token rejected without user_uuid, got code=%d", code)
-	}
-}
-
-func TestVerifyToken_RejectsRefreshToken(t *testing.T) {
-	refresh, err := pkg.GenerateRefreshToken("alice", "Alice", "uuid-alice", "user", 1)
-	if err != nil {
-		t.Fatalf("GenerateRefreshToken: %v", err)
-	}
-
-	claims, code := VerifyToken(refresh)
-	if code != pkg.TOKEN_WRONG {
-		t.Fatalf("expected TOKEN_WRONG, got code=%d", code)
-	}
-	if claims != nil {
-		t.Fatalf("expected nil claims, got %#v", claims)
-	}
-}
-
 func TestCORS_AddsVary(t *testing.T) {
 	router := gin.New()
 	router.Use(CORS([]string{"https://app.example.com"}))

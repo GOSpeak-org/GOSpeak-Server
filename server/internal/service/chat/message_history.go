@@ -6,12 +6,13 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/protocol"
 )
 
 // ListHistory returns paginated message history for a room, newest first.
 // limit is clamped to [50, 200]; default 100.
 // Returns items (ASC, oldest-first), hasMore, nextBefore cursor, error.
-func (s *MessageService) ListHistory(roomUUID string, actor MessageActor, before string, limit int, password string) (items []MessageDTO, hasMore bool, nextBefore string, err error) {
+func (s *MessageService) ListHistory(roomUUID string, actor MessageActor, before string, limit int, password string) (items []protocol.MessageDTO, hasMore bool, nextBefore string, err error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -38,7 +39,7 @@ func (s *MessageService) ListHistory(roomUUID string, actor MessageActor, before
 		return nil, false, "", pkg.NewAppError(pkg.INTERNAL_ERROR, repoErr.Error())
 	}
 
-	items = make([]MessageDTO, len(rows))
+	items = make([]protocol.MessageDTO, len(rows))
 	for i := range rows {
 		items[i] = messageDTOFromModel(&rows[i])
 	}
@@ -57,7 +58,7 @@ func (s *MessageService) ListHistory(roomUUID string, actor MessageActor, before
 // since 必须是 RFC3339 时间串，且不得晚于当前时间（客户端时钟漂移或伪造未来
 // 游标会永久拉不到消息，直接判参数错误比静默返回空更安全）。
 // 返回 items（created_at ASC）、hasMore 与 error。
-func (s *MessageService) ListSinceHistory(roomUUID string, actor MessageActor, sinceRFC3339 string, limit int, password string) (items []MessageDTO, hasMore bool, err error) {
+func (s *MessageService) ListSinceHistory(roomUUID string, actor MessageActor, sinceRFC3339 string, limit int, password string) (items []protocol.MessageDTO, hasMore bool, err error) {
 	since, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(sinceRFC3339))
 	if parseErr != nil {
 		return nil, false, pkg.NewAppError(pkg.INVALID_PARAMS, "invalid since")
@@ -82,7 +83,7 @@ func (s *MessageService) ListSinceHistory(roomUUID string, actor MessageActor, s
 		return nil, false, pkg.NewAppError(pkg.INTERNAL_ERROR, repoErr.Error())
 	}
 
-	items = make([]MessageDTO, len(rows))
+	items = make([]protocol.MessageDTO, len(rows))
 	for i := range rows {
 		items[i] = messageDTOFromModel(&rows[i])
 	}
@@ -94,7 +95,7 @@ func (s *MessageService) ListSinceHistory(roomUUID string, actor MessageActor, s
 // Search 返回文本房间内匹配 content 的最新消息，用于全文搜索 UI。
 
 // Search 返回文本房间内匹配 content 的最新消息，用于全文搜索 UI。
-func (s *MessageService) Search(roomUUID string, actor MessageActor, query, password string) ([]MessageDTO, error) {
+func (s *MessageService) Search(roomUUID string, actor MessageActor, query, password string) ([]protocol.MessageDTO, error) {
 	room, err := s.roomRepo.GetByUUID(roomUUID)
 	if err != nil {
 		return nil, pkg.NewAppError(pkg.NOT_FOUND, "room not found")
@@ -109,7 +110,7 @@ func (s *MessageService) Search(roomUUID string, actor MessageActor, query, pass
 	if err != nil {
 		return nil, pkg.NewAppError(pkg.INTERNAL_ERROR, err.Error())
 	}
-	items := make([]MessageDTO, 0, len(rows))
+	items := make([]protocol.MessageDTO, 0, len(rows))
 	for i := range rows {
 		items = append(items, messageDTOFromModel(&rows[i]))
 	}
@@ -139,7 +140,7 @@ func (s *MessageService) requireRoomAccess(room *model.Room, actor MessageActor,
 // enrichMentions 批量回填消息 DTO 的 mentions。
 
 // enrichMentions 批量回填消息 DTO 的 mentions。
-func (s *MessageService) enrichMentions(items []MessageDTO) {
+func (s *MessageService) enrichMentions(items []protocol.MessageDTO) {
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.UUID)

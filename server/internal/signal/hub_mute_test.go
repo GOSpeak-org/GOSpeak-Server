@@ -242,3 +242,46 @@ func TestBroadcastMute_NilInfoDoesNotPanic(t *testing.T) {
 		t.Fatalf("user:muted user_uuid = %v, want 7", payload["user_uuid"])
 	}
 }
+
+// bulkCountingMembershipStore 在 countingMembershipStore 之上暴露批量读取能力，
+// 模拟生产 StateStore（实现 GetRoomMembersBatch），验证 roomsForIdentity 走单次批量读。
+type bulkCountingMembershipStore struct {
+	*countingMembershipStore
+	batchCalls int
+}
+
+func (b *bulkCountingMembershipStore) GetRoomMembersBatch(ctx context.Context, rooms []string) (map[string]bus.RoomMembersSnapshot, error) {
+	b.mu.Lock()
+	b.batchCalls++
+	b.mu.Unlock()
+	inner, ok := b.countingMembershipStore.membershipStore.(bulkRoomMembersReader)
+	if !ok {
+		return map[string]bus.RoomMembersSnapshot{}, nil
+	}
+	return inner.GetRoomMembersBatch(ctx, rooms)
+}
+
+func TestRoomsForIdentity_UsesBatchMembershipRead(t *testing.T) {
+	hub := newTestHub()
+	inner := newMemStateStore()
+	for _, room := range []string{"dom-a:r1", "dom-a:r2", "dom-a:r3"} {
+		if err := inner.PutRoomMembers(context.Background(), bus.RoomMembersSnapshot{
+			Room:    room,
+			Members: []bus.MemberRecord{{Identity: "alice"}},
+		}); err != nil {
+			t.Fatalf("seed %s: %v", room, err)
+		}
+	}
+	counting := &countingMembershipStore{membershipStore: inner}
+	store := &bulkCountingMembershipStore{countingMembershipStore: counting}
+	hub.SetMembershipStore(store, "test-instance")
+
+	rooms := hub.roomsForIdentity("alice")
+	if len(rooms) != 3 {
+		t.Fatalf("roomsForIdentity = %v, want 3 rooms", rooms)
+	}
+	lists, gets := store.calls()
+	if lists != 1 || gets != 0 || store.batchCalls != 1 {
+		t.Fatalf("KV reads: list=%d get=%d batch=%d, want list=1 get=0 batch=1", lists, gets, store.batchCalls)
+	}
+}

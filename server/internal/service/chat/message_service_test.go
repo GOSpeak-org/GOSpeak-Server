@@ -325,7 +325,7 @@ func assertNoError(t *testing.T, err error) {
 
 func TestEnrichAuthorInfo_Batch(t *testing.T) {
 	svc := newTestMessageService(t)
-	items := []MessageDTO{{AuthorID: "alice"}, {AuthorID: "bob"}, {AuthorID: "alice"}}
+	items := []protocol.MessageDTO{{AuthorID: "alice"}, {AuthorID: "bob"}, {AuthorID: "alice"}}
 	svc.enrichAuthorInfo(items)
 	if items[0].AuthorName == "" || items[1].AuthorName == "" {
 		t.Fatal("expected author names enriched")
@@ -357,9 +357,9 @@ func TestMessageService_Send_BroadcastCarriesAuthorInfo(t *testing.T) {
 	if len(bus.payloads) != 1 {
 		t.Fatalf("expected 1 broadcast payload, got %d", len(bus.payloads))
 	}
-	broadcast, ok := bus.payloads[0].(*MessageDTO)
+	broadcast, ok := bus.payloads[0].(*protocol.MessageDTO)
 	if !ok {
-		t.Fatalf("expected *MessageDTO payload, got %T", bus.payloads[0])
+		t.Fatalf("expected *protocol.MessageDTO payload, got %T", bus.payloads[0])
 	}
 	if broadcast.AuthorName != "Alice" || broadcast.AuthorAvatar != "/uploads/alice.png" {
 		t.Fatalf("expected broadcast author enriched, got name=%q avatar=%q", broadcast.AuthorName, broadcast.AuthorAvatar)
@@ -390,9 +390,9 @@ func TestMessageService_Edit_BroadcastCarriesAuthorInfo(t *testing.T) {
 	if len(bus.payloads) != 1 {
 		t.Fatalf("expected 1 broadcast payload, got %d", len(bus.payloads))
 	}
-	broadcast, ok := bus.payloads[0].(*MessageDTO)
+	broadcast, ok := bus.payloads[0].(*protocol.MessageDTO)
 	if !ok {
-		t.Fatalf("expected *MessageDTO payload, got %T", bus.payloads[0])
+		t.Fatalf("expected *protocol.MessageDTO payload, got %T", bus.payloads[0])
 	}
 	if broadcast.AuthorName != "Alice" || broadcast.AuthorAvatar != "/uploads/alice.png" {
 		t.Fatalf("expected broadcast author enriched, got name=%q avatar=%q", broadcast.AuthorName, broadcast.AuthorAvatar)
@@ -2024,7 +2024,7 @@ func TestSendPersistsClientNonceThroughJobPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSinceHistory: %v", err)
 	}
-	var found *MessageDTO
+	var found *protocol.MessageDTO
 	for i := range items {
 		if items[i].UUID == dto.UUID {
 			found = &items[i]
@@ -2395,9 +2395,9 @@ func TestMessageService_Send_DifferentAuthorsSameNonceAreIndependent(t *testing.
 	}
 	var sawAlice, sawBob bool
 	for _, payload := range broadcasts {
-		dto, ok := payload.(*MessageDTO)
+		dto, ok := payload.(*protocol.MessageDTO)
 		if !ok {
-			t.Fatalf("broadcast payload = %T, want *MessageDTO", payload)
+			t.Fatalf("broadcast payload = %T, want *protocol.MessageDTO", payload)
 		}
 		switch dto.AuthorUUID {
 		case alice.UserUUID:
