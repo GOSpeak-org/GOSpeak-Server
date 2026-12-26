@@ -2,33 +2,22 @@ package signal
 
 import "time"
 
-type muteCacheEntry struct {
-	muted   bool
-	expires time.Time
-}
+// muteCacheTTL 是发言/打字态读取禁言结果的最长陈旧窗口（去了安全边界，SFU 仍强制静音）。
+const muteCacheTTL = 5 * time.Second
+
+// 上限只需覆盖同时活跃的发言者；容量触顶时由 TTLCache 清理过期项并淘汰一条。
+const maxMuteCacheEntries = 8192
 
 func (h *Hub) muteCacheGet(identity string) (bool, bool) {
-	h.mu.RLock()
-	entry, ok := h.muteCache[identity]
-	h.mu.RUnlock()
-	if !ok || time.Now().After(entry.expires) {
+	if h.muteCache == nil {
 		return false, false
 	}
-	return entry.muted, true
+	return h.muteCache.Get(identity)
 }
 
 func (h *Hub) muteCacheSet(identity string, muted bool) {
-	now := time.Now()
-	h.mu.Lock()
 	if h.muteCache == nil {
-		h.muteCache = make(map[string]muteCacheEntry)
+		return
 	}
-	// 惰性清理：写入时顺手淘汰过期条目，无需后台 goroutine。
-	for id, entry := range h.muteCache {
-		if now.After(entry.expires) {
-			delete(h.muteCache, id)
-		}
-	}
-	h.muteCache[identity] = muteCacheEntry{muted: muted, expires: now.Add(5 * time.Second)}
-	h.mu.Unlock()
+	h.muteCache.Set(identity, muted)
 }

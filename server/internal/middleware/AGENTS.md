@@ -6,7 +6,7 @@ Gin 中间件：请求标识、鉴权、域成员校验、限流、CORS。
 
 | 文件 | 内容 |
 |------|------|
-| `auth.go` | `Configure` / `JWTAuth` / `RequireRole` / `RequirePermission` / `RequireOwnerOrPermission` / `BanCheck` / `CORS` / `VerifyToken` / `InvalidateTokenVersion` / `Current*` 取值器 |
+| `auth.go` | `Configure` / `JWTAuth` / `RequireRole` / `RequirePermission` / `RequireOwnerOrPermission` / `BanCheck` / `CORS` / `Current*` 取值器 |
 | `domain.go` | `SetDomainChecker` / `IsDomainMember` / `IsPlatformAdmin` / `RequireDomainMember(IfProvided)` / `RequirePlatformAdminOrDomainMember(IfProvided)` |
 | `ratelimit.go` | `RateLimit(max, window)` |
 | `request_id.go` | `RequestID()` |
@@ -17,7 +17,7 @@ Gin 中间件：请求标识、鉴权、域成员校验、限流、CORS。
 
 1. 取 `Authorization` 头；为空时回退 HttpOnly cookie（`ACCESS_COOKIE_NAME`，默认 `gospeak_token`，供 EventSource 使用）。
 2. 都为空 → `TOKEN_NOT_EXIST` (1001)。
-3. 去掉可选 `Bearer ` 前缀后 `VerifyToken`：签名 → 过期 → TokenType 须为 access → TokenVersion 一致 → JTI 不在登出黑名单。失败分别返回 `TOKEN_WRONG` / `TOKEN_EXPIRED` / `TOKEN_REVOKED`。
+3. 去掉可选 `Bearer ` 前缀后调用 `internal/authverify.VerifyAccessToken`：签名 → TokenType 须为 access → TokenVersion 一致 → JTI 不在登出黑名单。失败分别返回 `TOKEN_WRONG` / `TOKEN_EXPIRED` / `TOKEN_REVOKED`。
 4. `setClaimsContext` 注入 `username` / `display_name` / `user_uuid` / `role` / `claims` / `auth_type`。
 
 ## 错误码约定
@@ -36,5 +36,6 @@ Gin 中间件：请求标识、鉴权、域成员校验、限流、CORS。
 ## RBAC
 
 - 权限码集中在 `internal/permcode/`（`permcode.go` 平台码 + `domain_permcode.go` 域内码）。
-- 用户权限 = `role` 经 `role_permissions` 解析，由启动期注入的 `permissionChecker` 提供（`SetPermissionChecker` / `SetTokenVersionChecker`）。
+- 用户权限 = `role` 经 `role_permissions` 解析，由启动期注入的 `permissionChecker` 提供（`SetPermissionChecker`）。
+- token 校验实现与注入（黑名单 / TokenVersion / 版本缓存）在 `internal/authverify`，HTTP 与 WS 共用；本包只负责取 token 和写 Gin 上下文。
 - 域成员校验经 `SetDomainChecker` 注入，避免中间件反向依赖 repository。

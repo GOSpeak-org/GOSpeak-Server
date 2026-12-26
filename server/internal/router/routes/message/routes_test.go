@@ -9,12 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"GOSpeak/internal/handler"
+	hChat "GOSpeak/internal/handler/chat"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/repository"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/chat"
+	domainsvc "GOSpeak/internal/service/domain"
+	roomsvc "GOSpeak/internal/service/room"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -25,7 +27,7 @@ func TestRegisterProtectedMessageRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 
-	RegisterProtected(r.Group("/message"), &handler.MessageHandler{})
+	RegisterProtected(r.Group("/message"), &hChat.MessageHandler{})
 
 	routes := r.Routes()
 	counts := map[string]int{}
@@ -104,17 +106,17 @@ func TestMessageHandler_CRUD_AllowedThroughProtectedRoutesWithoutGlobalPermissio
 		t.Fatalf("seed other message: %v", err)
 	}
 
-	domainSvc, err := service.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
+	domainSvc, err := domainsvc.NewDomainService(repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db), nil, repository.NewDomainCasbinAdapter(db))
 
 	if err != nil {
 
 		t.Fatalf("new domain service: %v", err)
 
 	}
-	roomSvc := service.NewRoomService(repository.NewRoomRepository(db))
-	msgSvc := service.NewMessageService(repository.NewMessageRepository(db), repository.NewRoomRepository(db), domainSvc, nil)
+	roomSvc := roomsvc.NewRoomService(repository.NewRoomRepository(db))
+	msgSvc := chat.NewMessageService(repository.NewMessageRepository(db), repository.NewRoomRepository(db), domainSvc, nil)
 	msgSvc.SetRoomReadCursorRepo(repository.NewRoomReadCursorRepository(db))
-	h := handler.NewMessageHandler(msgSvc, nil, roomSvc, domainSvc)
+	h := hChat.NewMessageHandler(msgSvc, nil, roomSvc, domainSvc)
 
 	r := gin.New()
 	protected := r.Group("/message")
@@ -252,17 +254,17 @@ func newUnreadTestEnv(t *testing.T) *unreadTestEnv {
 		t.Fatalf("seed message: %v", err)
 	}
 
-	domainSvc, err := service.NewDomainService(
+	domainSvc, err := domainsvc.NewDomainService(
 		repository.NewDomainRepository(db), repository.NewDomainRoleRepository(db),
 		nil, repository.NewDomainCasbinAdapter(db),
 	)
 	if err != nil {
 		t.Fatalf("new domain service: %v", err)
 	}
-	roomSvc := service.NewRoomService(repository.NewRoomRepository(db))
-	msgSvc := service.NewMessageService(repository.NewMessageRepository(db), repository.NewRoomRepository(db), domainSvc, nil)
+	roomSvc := roomsvc.NewRoomService(repository.NewRoomRepository(db))
+	msgSvc := chat.NewMessageService(repository.NewMessageRepository(db), repository.NewRoomRepository(db), domainSvc, nil)
 	msgSvc.SetRoomReadCursorRepo(repository.NewRoomReadCursorRepository(db))
-	h := handler.NewMessageHandler(msgSvc, nil, roomSvc, domainSvc)
+	h := hChat.NewMessageHandler(msgSvc, nil, roomSvc, domainSvc)
 
 	r := gin.New()
 	protected := r.Group("/message")

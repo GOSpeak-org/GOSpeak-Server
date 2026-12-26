@@ -5,15 +5,15 @@ import (
 
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/pkg"
-	message "GOSpeak/internal/pkg/message"
 	"GOSpeak/internal/policy"
+	"GOSpeak/internal/protocol"
 )
 
 type countingConvSvc struct{ sent int }
 
-func (c *countingConvSvc) SendDirect(senderIdentity, targetIdentity, content, clientNonce string) (*message.DTO, error) {
+func (c *countingConvSvc) SendDirect(senderIdentity, targetIdentity, content, clientNonce string) (*protocol.MessageDTO, error) {
 	c.sent++
-	return &message.DTO{Content: content}, nil
+	return &protocol.MessageDTO{Content: content}, nil
 }
 
 func bannedPolicy(policy.Subject, policy.Action, string) policy.Decision {

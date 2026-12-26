@@ -1,12 +1,12 @@
 package announcement
 
 import (
-	"GOSpeak/internal/handler"
+	hChat "GOSpeak/internal/handler/chat"
 
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterProtected(r *gin.RouterGroup, h *handler.AnnouncementHandler) {
+func RegisterProtected(r *gin.RouterGroup, h *hChat.AnnouncementHandler) {
 	r.POST("/list", h.List)
 	r.POST("/unread-count", h.UnreadCount)
 	r.POST("/mark-read", h.MarkRead)

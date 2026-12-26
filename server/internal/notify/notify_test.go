@@ -158,3 +158,37 @@ func TestNotify_NilBusIsSafe(t *testing.T) {
 		t.Fatal("expected error for nil bus")
 	}
 }
+
+func TestNotifyUsers_ValidatesOnceAndSkipsEmptyTargets(t *testing.T) {
+	bus := &fakeBus{}
+	payload := samplePayload{UUID: "a-1", Title: "维护公告"}
+	if err := NotifyUsers(context.Background(), bus, []string{"u1", "", "u2"}, "evt", payload); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(bus.room) != 2 {
+		t.Fatalf("expected 2 room publishes, got %d", len(bus.room))
+	}
+	if bus.room[0].room != "__user:u1" || bus.room[1].room != "__user:u2" {
+		t.Errorf("rooms = %q, %q", bus.room[0].room, bus.room[1].room)
+	}
+	if _, isBytes := bus.room[0].data.([]byte); isBytes {
+		t.Fatal("payload must not be []byte")
+	}
+	if err := NotifyUsers(context.Background(), nil, []string{"u1"}, "evt", payload); err == nil {
+		t.Fatal("expected error for nil bus")
+	}
+	if err := NotifyUsers(context.Background(), bus, []string{"u1"}, "evt", []byte("x")); err == nil {
+		t.Fatal("expected error for []byte payload")
+	}
+}
+
+func TestNotifyUsers_JoinsPerUserErrors(t *testing.T) {
+	bus := &fakeBus{err: errors.New("bus down")}
+	err := NotifyUsers(context.Background(), bus, []string{"u1", "u2"}, "evt", samplePayload{Title: "t"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "u1") || !strings.Contains(err.Error(), "u2") {
+		t.Errorf("expected both user ids in error, got %v", err)
+	}
+}

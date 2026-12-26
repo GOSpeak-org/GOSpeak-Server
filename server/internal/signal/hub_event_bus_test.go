@@ -114,10 +114,7 @@ func TestHub_ClearLocalRoomsForSFUSwitch_BroadcastsKnownDomains(t *testing.T) {
 	if !fanout.didLeave("socket-1", "dom-a:lobby") {
 		t.Fatal("expected SFU switch to leave socket-1 from dom-a:lobby")
 	}
-	if len(fanout.forEach) != 1 || fanout.forEach[0] != "dom-a:lobby" {
-		t.Fatalf("ForEach rooms = %v, want [dom-a:lobby]", fanout.forEach)
-	}
-	if len(fanout.visited) != 1 || fanout.visited[0] != "socket-1" {
-		t.Fatalf("ForEach visited = %v, want [socket-1]", fanout.visited)
+	if len(fanout.forEach) != 0 {
+		t.Fatalf("SFU switch must not scan room members via ForEach, got %v", fanout.forEach)
 	}
 }

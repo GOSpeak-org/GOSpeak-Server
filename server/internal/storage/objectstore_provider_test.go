@@ -98,3 +98,19 @@ func TestProviderS3PresignAndPublicURL(t *testing.T) {
 		t.Fatalf("public URL = %q", res.PublicURL)
 	}
 }
+
+func TestProviderUploadUnknownSizeStillWorks(t *testing.T) {
+	p := newLocalProvider(t, "")
+	key := "user-1/avatar/unknown.bin"
+	url, err := p.UploadFromReader(key, strings.NewReader("hello"), 0, "application/octet-stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url != "/uploads/"+key {
+		t.Fatalf("public URL = %q", url)
+	}
+	size, err := p.HeadObjectSize(key)
+	if err != nil || size != 5 {
+		t.Fatalf("HeadObjectSize = %d, %v", size, err)
+	}
+}

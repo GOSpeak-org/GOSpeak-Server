@@ -1,6 +1,8 @@
 package logger
 
 import (
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,8 +25,13 @@ func GinLogger() gin.HandlerFunc {
 
 		c.Next()
 
-		latency := time.Since(start)
 		status := c.Writer.Status()
+		// 探针/静态资源成功的访问不落盘，避免 30s 心跳、15s Prometheus 抓取
+		// 与每个前端 chunk 的日志 I/O 污染热路径；4xx/5xx 仍保留。
+		if shouldSkipAccessLog(path) && status < http.StatusBadRequest {
+			return
+		}
+		latency := time.Since(start)
 		clientIP := c.ClientIP()
 		method := c.Request.Method
 		size := c.Writer.Size()
@@ -62,6 +69,20 @@ func GinLogger() gin.HandlerFunc {
 			entry.Info(msg)
 		}
 	}
+}
+
+// shouldSkipAccessLog 报告路径是否属于高频、低价值的成功请求。
+func shouldSkipAccessLog(path string) bool {
+	switch path {
+	case "/ping", "/readyz", "/metrics":
+		return true
+	}
+	for _, prefix := range []string{"/assets/", "/chunks/", "/entries/"} {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // GinRecovery panic 恢复中间件，打印堆栈并返回 500。

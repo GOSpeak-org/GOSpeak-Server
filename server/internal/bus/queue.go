@@ -14,6 +14,10 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// jetStreamMaxWait 统一给 JetStream 请求（含 KV / queue 的同步等待）设上界，
+// 避免网络分区时默认 5s 超时叠加调用方外层超时造成 goroutine 堆积。
+const jetStreamMaxWait = 2 * time.Second
+
 // JobEnvelope is a durable async job published to JetStream.
 type JobEnvelope struct {
 	ID      string          `json:"id"`
@@ -63,7 +67,7 @@ func OpenJobQueue(cfg JobQueueConfig) (*JobQueue, error) {
 		}
 		own = true
 	}
-	js, err := nc.JetStream()
+	js, err := nc.JetStream(nats.MaxWait(jetStreamMaxWait))
 	if err != nil {
 		if own {
 			nc.Close()
@@ -112,6 +116,7 @@ func (q *JobQueue) Publish(ctx context.Context, job JobEnvelope) error {
 		// 以 job ID 作为 JetStream MsgId，生产端重试/重放时由服务端去重。
 		opts = append(opts, nats.MsgId(job.ID))
 	}
+	opts = append(opts, nats.Context(ctx))
 	_, err = q.js.Publish(q.subjectFor(job.Type), b, opts...)
 	return err
 }
@@ -127,11 +132,14 @@ func (q *JobQueue) PublishLiveKit(ctx context.Context, raw []byte) error {
 
 // PublishSFUCleanup enqueues participant cleanup work.
 func (q *JobQueue) PublishSFUCleanup(ctx context.Context, room, identity string, deleteRoom bool) error {
-	payload, _ := json.Marshal(map[string]interface{}{
+	payload, err := json.Marshal(map[string]interface{}{
 		"room":        room,
 		"identity":    identity,
 		"delete_room": deleteRoom,
 	})
+	if err != nil {
+		return fmt.Errorf("marshal sfu cleanup job: %w", err)
+	}
 	return q.Publish(ctx, JobEnvelope{
 		ID:      fmt.Sprintf("cleanup-%s-%s-%d", room, identity, time.Now().UnixNano()),
 		Type:    "sfu_cleanup",

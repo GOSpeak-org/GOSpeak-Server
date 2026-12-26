@@ -63,10 +63,10 @@ func TestHub_OnTyping_HeartbeatRenewsAfterInterval(t *testing.T) {
 	hub.OnTyping(conn, typingStartFrame)
 	stateKey := typingStateKey("domain-a", "lobby", "alice")
 	hub.typingMu.Lock()
-	entry, ok := hub.typing[stateKey]
+	entry, ok := hub.typing.Get(stateKey)
 	if !ok {
 		hub.typingMu.Unlock()
-		t.Fatalf("expected typing state entry %q, got %v", stateKey, hub.typing)
+		t.Fatalf("expected typing state entry %q", stateKey)
 	}
 	entry.lastSent = time.Now().Add(-3 * time.Second)
 	hub.typingMu.Unlock()

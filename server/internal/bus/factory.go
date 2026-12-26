@@ -33,11 +33,13 @@ type Stats struct {
 	DroppedPublish uint64 `json:"dropped_publish"`
 }
 
-// Init 创建 EventBus（内嵌 NATS）。
-// cleanup 必须在进程退出时调用：先 Close bus，再 Shutdown 内嵌。
-func Init(cfg InitConfig) (EventBus, func(), error) {
+// Init 创建事件总线运行时（内嵌 NATS）。返回的 Runtime 同时持有
+// EventBus、底层连接、成员状态存储、认证状态存储与作业队列；组合根只需
+// 使用 Runtime 暴露的能力并在退出时调用 Runtime.Close，不再直接接触 NATS 概念。
+// 换用其他消息后端时，改动收敛在 bus 包内。
+func Init(cfg InitConfig) (*Runtime, error) {
 	if cfg.Deliverer == nil {
-		return nil, func() {}, fmt.Errorf("bus init: nil Deliverer")
+		return nil, fmt.Errorf("bus init: nil Deliverer")
 	}
 	if cfg.Prefix == "" {
 		cfg.Prefix = "gospeak"
@@ -58,7 +60,7 @@ func Init(cfg InitConfig) (EventBus, func(), error) {
 
 	es, err := StartEmbeddedServerWithStore(cfg.EmbeddedPort, cfg.StoreDir)
 	if err != nil {
-		return nil, func() {}, fmt.Errorf("bus init embedded: %w", err)
+		return nil, fmt.Errorf("bus init embedded: %w", err)
 	}
 	url := es.ClientURL()
 	log.Printf("[EventBus] embedded nats started: %s instance=%s storeDir=%s", url, instanceID, es.StoreDir())
@@ -74,15 +76,48 @@ func Init(cfg InitConfig) (EventBus, func(), error) {
 	})
 	if err != nil {
 		es.Shutdown()
-		return nil, func() {}, err
+		return nil, err
 	}
 
-	cleanup := func() {
-		_ = nb.Close()
-		es.Shutdown()
-		log.Printf("[EventBus] embedded nats stopped")
+	nc := nb.Conn()
+	rt := &Runtime{
+		Bus:      nb,
+		Conn:     nc,
+		embedded: es,
 	}
-	return nb, cleanup, nil
+
+	membership, _, err := ResolveMembershipStore(ResolveMembershipConfig{
+		Prefix: cfg.Prefix,
+		NATS:   nc,
+	})
+	if err != nil {
+		rt.closeCore()
+		return nil, fmt.Errorf("bus init membership store: %w", err)
+	}
+	rt.MembershipStore = membership
+
+	authStore, err := OpenAuthStore(AuthStoreConfig{
+		Prefix: cfg.Prefix,
+		NC:     nc,
+	})
+	if err != nil {
+		rt.closeCore()
+		return nil, fmt.Errorf("bus init auth store: %w", err)
+	}
+	rt.AuthStore = authStore
+
+	// 作业队列沿用既有降级语义：初始化失败只告警，服务继续以无队列模式运行。
+	jobQueue, err := OpenJobQueue(JobQueueConfig{
+		Prefix: cfg.Prefix,
+		NC:     nc,
+	})
+	if err != nil {
+		log.Printf("[JobQueue] unavailable: %v", err)
+	} else {
+		rt.JobQueue = jobQueue
+	}
+
+	return rt, nil
 }
 
 func sanitize(s string) string {

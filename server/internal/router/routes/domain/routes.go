@@ -3,14 +3,15 @@ package domain
 import (
 	"time"
 
-	"GOSpeak/internal/handler"
+	hDomain "GOSpeak/internal/handler/domain"
+	hRoom "GOSpeak/internal/handler/room"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/permcode"
 
 	"github.com/gin-gonic/gin"
 )
 
-func Register(r *gin.RouterGroup, h *handler.DomainHandler, layoutH *handler.DomainLayoutHandler, roomLayoutH *handler.RoomLayoutHandler) {
+func Register(r *gin.RouterGroup, h *hDomain.DomainHandler, layoutH *hDomain.DomainLayoutHandler, roomLayoutH *hRoom.RoomLayoutHandler) {
 	r.POST("/create", middleware.RateLimit(10, time.Minute), middleware.RequirePermission(permcode.PermDomainCreate), h.Create)
 	r.POST("/get", middleware.RequireDomainMember(), h.Get)
 	r.POST("/list", middleware.RequirePermission(permcode.PermDomainRead), h.List)

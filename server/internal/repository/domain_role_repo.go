@@ -98,33 +98,45 @@ func (r *DomainRoleRepository) RoleInUse(domainUUID, name string) (bool, error) 
 // SeedDefaultDomainRoles 为域创建系统角色；重复调用幂等。owner 不存权限行。
 func SeedDefaultDomainRoles(db *gorm.DB, domainUUID string) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		for _, name := range []string{
+		names := []string{
 			model.DomainRoleOwner,
 			model.DomainRoleAdmin,
 			model.DomainRoleMember,
-		} {
-			var count int64
-			if err := tx.Model(&model.DomainRole{}).
-				Where("domain_uuid = ? AND name = ?", domainUUID, name).
-				Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
+		}
+		var existing []string
+		if err := tx.Model(&model.DomainRole{}).
+			Where("domain_uuid = ? AND name IN ?", domainUUID, names).
+			Pluck("name", &existing).Error; err != nil {
+			return err
+		}
+		existingSet := make(map[string]struct{}, len(existing))
+		for _, name := range existing {
+			existingSet[name] = struct{}{}
+		}
+
+		var roles []model.DomainRole
+		var permissions []model.DomainRolePermission
+		for _, name := range names {
+			if _, ok := existingSet[name]; ok {
 				continue
 			}
-			role := model.DomainRole{DomainUUID: domainUUID, Name: name, IsSystem: true}
-			if err := tx.Create(&role).Error; err != nil {
-				return err
-			}
+			roles = append(roles, model.DomainRole{DomainUUID: domainUUID, Name: name, IsSystem: true})
 			for _, code := range model.DefaultDomainRolePermissions[name] {
-				rp := model.DomainRolePermission{
+				permissions = append(permissions, model.DomainRolePermission{
 					DomainUUID:     domainUUID,
 					RoleName:       name,
 					PermissionCode: code,
-				}
-				if err := tx.Create(&rp).Error; err != nil {
-					return err
-				}
+				})
+			}
+		}
+		if len(roles) > 0 {
+			if err := tx.Create(&roles).Error; err != nil {
+				return err
+			}
+		}
+		if len(permissions) > 0 {
+			if err := tx.Create(&permissions).Error; err != nil {
+				return err
 			}
 		}
 		return nil

@@ -1,9 +1,8 @@
 package ws
 
 import (
-
-	"GOSpeak/internal/pkg"
 	"GOSpeak/internal/logger"
+	"GOSpeak/internal/pkg"
 )
 
 // handlerEntry 注册一个事件的处理函数。

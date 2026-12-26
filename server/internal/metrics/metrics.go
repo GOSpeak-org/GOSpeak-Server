@@ -4,6 +4,7 @@ package metrics
 import (
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -11,6 +12,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
+
+// snapshotRefreshInterval 是业务 gauge 的最小采集间隔。抓取本身不再同步执行
+// snapshot()（其中含 DBPing / disk.Usage 等可能阻塞的调用），TTL 内的抓取直接返回
+// 已应用的 gauge，TTL 外的抓取只触发一次后台采集。
+const snapshotRefreshInterval = 2 * time.Second
 
 // Snapshot 是应用侧业务指标快照，由 monitor 采集后转换为 Prometheus 指标。
 type Snapshot struct {
@@ -34,12 +40,6 @@ type Snapshot struct {
 	DiskUsedMB  float64
 	DiskTotalMB float64
 	DiskPercent float64
-
-	PluginRegistered int
-	PluginActive     int
-	PluginRestarts   uint64
-	PluginAPICalls   uint64
-	PluginAPIErrors  uint64
 }
 
 // Server 持有 Prometheus registry 与 HTTP 请求指标。
@@ -48,6 +48,10 @@ type Server struct {
 	snapshot        func() Snapshot
 	requestsTotal   *prometheus.CounterVec
 	requestDuration *prometheus.HistogramVec
+
+	refreshMu      sync.Mutex
+	lastSnapshotAt time.Time
+	collecting     bool
 
 	up                     prometheus.Gauge
 	wsRooms                prometheus.Gauge
@@ -66,11 +70,6 @@ type Server struct {
 	diskTotalBytes         prometheus.Gauge
 	diskPercent            prometheus.Gauge
 	cpuPercent             prometheus.Gauge
-	pluginInstalled        prometheus.Gauge
-	pluginActive           prometheus.Gauge
-	pluginRestarts         prometheus.Gauge
-	pluginAPICalls         prometheus.Gauge
-	pluginAPIErrors        prometheus.Gauge
 }
 
 // New 创建指标服务。snapshot 为空时业务 gauge 保持 0。
@@ -155,26 +154,6 @@ func New(snapshot func() Snapshot) *Server {
 			Name: "gospeak_cpu_percent",
 			Help: "Sampled host CPU usage percentage.",
 		}),
-		pluginInstalled: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_installed",
-			Help: "Number of registered plugins.",
-		}),
-		pluginActive: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_active",
-			Help: "Number of running plugins.",
-		}),
-		pluginRestarts: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_restarts",
-			Help: "Total plugin process restarts observed by this process.",
-		}),
-		pluginAPICalls: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_api_calls",
-			Help: "Total plugin API calls observed by this process.",
-		}),
-		pluginAPIErrors: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "gospeak_plugin_api_errors",
-			Help: "Total failed plugin API calls observed by this process.",
-		}),
 	}
 
 	s.registry.MustRegister(
@@ -199,11 +178,6 @@ func New(snapshot func() Snapshot) *Server {
 		s.diskTotalBytes,
 		s.diskPercent,
 		s.cpuPercent,
-		s.pluginInstalled,
-		s.pluginActive,
-		s.pluginRestarts,
-		s.pluginAPICalls,
-		s.pluginAPIErrors,
 	)
 
 	return s
@@ -247,13 +221,45 @@ func RequireToken(next http.Handler, token string) http.Handler {
 	})
 }
 
+// refresh 刷新业务 gauge。首次采集同步执行（保证首个 /metrics 响应就有业务指标），
+// 之后的采集在后台进行，抓取请求不再被 DBPing / disk.Usage 等慢调用阻塞。
 func (s *Server) refresh() {
 	s.up.Set(1)
 	if s.snapshot == nil {
 		return
 	}
-	snap := s.snapshot()
+	s.refreshMu.Lock()
+	first := s.lastSnapshotAt.IsZero()
+	if !first && (s.collecting || time.Since(s.lastSnapshotAt) < snapshotRefreshInterval) {
+		s.refreshMu.Unlock()
+		return
+	}
+	if s.collecting {
+		s.refreshMu.Unlock()
+		return
+	}
+	s.collecting = true
+	s.refreshMu.Unlock()
 
+	if first {
+		s.applySnapshot(s.snapshot())
+		s.refreshMu.Lock()
+		s.lastSnapshotAt = time.Now()
+		s.collecting = false
+		s.refreshMu.Unlock()
+		return
+	}
+	go func() {
+		snap := s.snapshot()
+		s.applySnapshot(snap)
+		s.refreshMu.Lock()
+		s.lastSnapshotAt = time.Now()
+		s.collecting = false
+		s.refreshMu.Unlock()
+	}()
+}
+
+func (s *Server) applySnapshot(snap Snapshot) {
 	s.cpuPercent.Set(snap.CPUPercent)
 	s.wsRooms.Set(float64(snap.HubRoomCount))
 	s.wsParticipants.Set(float64(snap.HubParticipantCount))
@@ -281,10 +287,4 @@ func (s *Server) refresh() {
 	s.diskUsedBytes.Set(snap.DiskUsedMB * 1024 * 1024)
 	s.diskTotalBytes.Set(snap.DiskTotalMB * 1024 * 1024)
 	s.diskPercent.Set(snap.DiskPercent)
-
-	s.pluginInstalled.Set(float64(snap.PluginRegistered))
-	s.pluginActive.Set(float64(snap.PluginActive))
-	s.pluginRestarts.Set(float64(snap.PluginRestarts))
-	s.pluginAPICalls.Set(float64(snap.PluginAPICalls))
-	s.pluginAPIErrors.Set(float64(snap.PluginAPIErrors))
 }

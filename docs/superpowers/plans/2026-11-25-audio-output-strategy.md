@@ -1,5 +1,10 @@
 # 音频输出策略抽象与 Web Audio 优先 fallback Implementation Plan
 
+> **Status（2026-12-10 核验）：已实施后回滚，方案作废，勿再执行。**
+> - 2026-11-27 曾完整落地（client `59719ed`），门禁与三端构建全绿，随后被 `fb4d243` / `89a68d3` 两次回滚，回滚原因未留档。
+> - 本计划的路径（`app/web/…`）与模型（per-identity 自建 Web Audio 图 + `getMediaStreamTrack`）均已过期。
+> - 2026-12-10 改为「应用持有唯一 `AudioContext`，经 `webAudioMix` 注入 LiveKit，输出设备走 `Room.switchActiveDevice("audiooutput") `」：不新建并行音频图，直接复用 provider 的图。落地记录见 `client/packages/sfu-client/AGENTS.md`「音频图所有权」与 `client/web/docs/design/AGENTS-hooks.md`「Audio Pipeline」。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在纯 Web 目标引入 Web Audio 优先、HTMLMediaElement fallback 的 per-identity 播放会话；桌面与移动目标维持现有媒体元素/原生路由语义，同时保留现有音量、静音和尽力而为的输出设备切换行为。

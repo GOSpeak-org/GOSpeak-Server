@@ -3,6 +3,7 @@ package factory
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"GOSpeak/internal/config"
 	"GOSpeak/internal/pkg"
@@ -89,6 +90,32 @@ func TestDynamicProvider_ProviderNameDefault(t *testing.T) {
 	})
 	if got := p.ProviderName(); got != "livekit" {
 		t.Fatalf("ProviderName = %q, want livekit", got)
+	}
+}
+
+func TestDynamicProvider_ResolveCachedSkipsResolveWithinTTL(t *testing.T) {
+	cfg := &config.Config{SFUProvider: "livekit"}
+	calls := 0
+	p := NewDynamicProvider(func() (*config.Config, error) {
+		calls++
+		return cfg, nil
+	})
+	for i := 0; i < 10; i++ {
+		if _, err := p.current(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("resolve calls = %d, want 1 within TTL", calls)
+	}
+	p.mu.Lock()
+	p.cachedConfig.storedAt = time.Now().Add(-configCacheTTL - time.Second)
+	p.mu.Unlock()
+	if _, err := p.current(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("resolve calls = %d, want 2 after TTL expiry", calls)
 	}
 }
 

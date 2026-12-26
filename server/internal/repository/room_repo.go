@@ -37,6 +37,24 @@ func (r *RoomRepository) GetByUUID(uuid string) (*model.Room, error) {
 	return &room, nil
 }
 
+// GetByUUIDs 批量按 UUID 查询房间，消除逐条 GetByUUID 的 N+1。
+func (r *RoomRepository) GetByUUIDs(uuids []string) (map[string]*model.Room, error) {
+	out := make(map[string]*model.Room, len(uuids))
+	if len(uuids) == 0 {
+		return out, nil
+	}
+	ctx, cancel := repoTimeoutCtx()
+	defer cancel()
+	var rooms []model.Room
+	if err := r.db.WithContext(ctx).Where("uuid IN ?", uuids).Find(&rooms).Error; err != nil {
+		return nil, err
+	}
+	for i := range rooms {
+		out[rooms[i].UUID] = &rooms[i]
+	}
+	return out, nil
+}
+
 func (r *RoomRepository) GetByName(name string) (*model.Room, error) {
 	ctx, cancel := repoTimeoutCtx()
 	defer cancel()

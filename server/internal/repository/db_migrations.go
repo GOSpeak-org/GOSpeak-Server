@@ -5,11 +5,166 @@ import (
 	"GOSpeak/internal/pkg"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nrednav/cuid2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// startupMigration 描述启动迁移序列（InitDB 期的建表/回填/数据清洗）中的一步。
+//
+// 序列一经发布即不可变：新增或修改启动迁移时，在 startupMigrations 末尾追加
+// 新步骤并分配下一个版本号，不要改已有步骤的版本或内容——已经升级到该版本的库
+// 不会重跑旧步骤。当前 schema 版本由注册表推导，不再手工维护常量。
+type startupMigration struct {
+	Version int
+	Name    string
+	Run     func(db *gorm.DB, dbType DatabaseEnum) error
+}
+
+// startupMigrations 是启动迁移的唯一序列，Version 必须从 1 开始严格递增。
+var startupMigrations = []startupMigration{
+	{Version: 1, Name: "baseline schema and backfills", Run: migrateBaselineSchema},
+	{Version: 2, Name: "startup markers", Run: migrateStartupMarkersSchema},
+}
+
+// currentSchemaVersion 返回迁移注册表的最高版本；空注册表视为 0。
+func currentSchemaVersion(steps []startupMigration) int {
+	version := 0
+	for _, step := range steps {
+		if step.Version > version {
+			version = step.Version
+		}
+	}
+	return version
+}
+
+// validateStartupMigrations 保证注册表版本从 1 开始严格递增且步骤有名字/实现，
+// 避免手工追加步骤时写错版本号导致静默跳过。
+func validateStartupMigrations(steps []startupMigration) error {
+	prev := 0
+	for i, step := range steps {
+		if step.Version != prev+1 {
+			return fmt.Errorf("startup migration at index %d has version %d, want %d", i, step.Version, prev+1)
+		}
+		if step.Name == "" || step.Run == nil {
+			return fmt.Errorf("startup migration v%d must have a name and run function", step.Version)
+		}
+		prev = step.Version
+	}
+	return nil
+}
+
+// runStartupMigrations 执行启动期 schema 迁移。
+// SQLite 系只执行 user_version 之后的新步骤，全部成功后才写回注册表最高版本；
+// 中途失败不会推进版本号，下次启动会从失败步骤重跑（各步本身幂等）。
+// PostgreSQL/MySQL 不认 PRAGMA user_version，仍每次执行全部步骤（幂等）。
+func runStartupMigrations(db *gorm.DB, dbType DatabaseEnum) error {
+	return runStartupMigrationsWith(db, dbType, startupMigrations)
+}
+
+func runStartupMigrationsWith(db *gorm.DB, dbType DatabaseEnum, steps []startupMigration) error {
+	if err := validateStartupMigrations(steps); err != nil {
+		return err
+	}
+	if len(steps) == 0 {
+		return nil
+	}
+	targetVersion := currentSchemaVersion(steps)
+
+	version, gated, err := readSchemaUserVersion(db, dbType)
+	if err != nil {
+		return err
+	}
+	if gated && version >= targetVersion {
+		return nil
+	}
+
+	for _, step := range steps {
+		if gated && step.Version <= version {
+			continue
+		}
+		if err := step.Run(db, dbType); err != nil {
+			return fmt.Errorf("startup migration v%d (%s): %w", step.Version, step.Name, err)
+		}
+	}
+
+	if !gated {
+		return nil
+	}
+	return writeSchemaUserVersion(db, targetVersion)
+}
+
+// migrateBaselineSchema 是 v1 基线：建表/索引/历史上所有一次性回填与清洗。
+// 后续增量迁移请追加为新版本步骤，不要再往这里塞东西。
+func migrateBaselineSchema(db *gorm.DB, dbType DatabaseEnum) error {
+	if err := migrateOldSFUConfig(db); err != nil {
+		return err
+	}
+	if err := migrateStorageConfigSchema(db); err != nil {
+		return err
+	}
+	if err := migrateBotTokensSchema(db); err != nil {
+		return err
+	}
+	if err := migrateEmailVerificationCodesSchema(db); err != nil {
+		return err
+	}
+
+	if err := autoMigrate(db); err != nil {
+		return err
+	}
+
+	if err := migrateUserSearchIndexes(db, dbType); err != nil {
+		return err
+	}
+	if err := migrateMessageAuthorUUID(db); err != nil {
+		return err
+	}
+
+	if err := migrateDomainCUID2(db); err != nil {
+		return err
+	}
+
+	if err := migrateRoomPasswords(db); err != nil {
+		return err
+	}
+
+	if err := migrateVoiceRoomLimit(db); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// migrateStartupMarkersSchema 是 v2 增量：创建启动期声明式种子的版本标记表。
+// 种子内容变化时由 server 层写入新 fingerprint，避免每次启动重放全部权限/域角色回填。
+func migrateStartupMarkersSchema(db *gorm.DB, _ DatabaseEnum) error {
+	return db.AutoMigrate(&model.StartupMarker{})
+}
+
+// readSchemaUserVersion 读取 SQLite 的 PRAGMA user_version。
+// 第二个返回值表示该类型数据库是否支持版本门控（仅 SQLite 系为 true）。
+// 全新库与升级前的存量库 user_version 都是 0：前者需要建表，后者需要一次性跑完
+// 全部幂等迁移，之后才会写上注册表当前版本。
+func readSchemaUserVersion(db *gorm.DB, dbType DatabaseEnum) (int, bool, error) {
+	if dbType != SQLite {
+		return 0, false, nil
+	}
+	var version int
+	if err := db.Raw("PRAGMA user_version").Scan(&version).Error; err != nil {
+		return 0, false, fmt.Errorf("read schema user_version: %w", err)
+	}
+	return version, true, nil
+}
+
+func writeSchemaUserVersion(db *gorm.DB, version int) error {
+	if err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)).Error; err != nil {
+		return fmt.Errorf("write schema user_version: %w", err)
+	}
+	return nil
+}
 
 // migrateStorageConfigSchema 修复 storage_configs 上不安全的 GORM default。
 // 旧模型把 allowed_types / path_prefix 写成 gorm default，逗号与斜杠会被
@@ -101,10 +256,6 @@ func migrateUserSearchIndexes(db *gorm.DB, dbType DatabaseEnum) error {
 // migrateOldSFUConfig handles migration from the old single-row sfu_configs
 // table (id as PK) to the new per-provider schema (provider as PK).
 // Detection uses PRAGMA table_info (SQLite) to check the primary key column.
-
-// migrateOldSFUConfig handles migration from the old single-row sfu_configs
-// table (id as PK) to the new per-provider schema (provider as PK).
-// Detection uses PRAGMA table_info (SQLite) to check the primary key column.
 func migrateOldSFUConfig(db *gorm.DB) error {
 	if !db.Migrator().HasTable("sfu_configs") {
 		return nil
@@ -116,12 +267,45 @@ func migrateOldSFUConfig(db *gorm.DB) error {
 	if pkColumn != "id" {
 		return nil
 	}
-	return db.Migrator().DropTable("sfu_configs")
-}
 
-// migrateBotTokensSchema 修复 bot_tokens DDL 中的 glebarez/modernec 不兼容问题：
-// 1) `permissions_json TEXT` 无反引号列名
-// 2) `DEFAULT "user"` 双引号字面量（modernc 会误解析为标识符）
+	type legacySFUConfig struct {
+		LiveKitHost   string    `gorm:"column:livekit_host"`
+		LiveKitKey    string    `gorm:"column:livekit_key"`
+		LiveKitSecret string    `gorm:"column:livekit_secret"`
+		CreatedAt     time.Time `gorm:"column:created_at"`
+		UpdatedAt     time.Time `gorm:"column:updated_at"`
+	}
+	var legacy legacySFUConfig
+	read := db.Raw("SELECT livekit_host, livekit_key, livekit_secret, created_at, updated_at FROM sfu_configs ORDER BY id LIMIT 1").Scan(&legacy)
+	if read.Error != nil {
+		return fmt.Errorf("migrate sfu_configs: read legacy row: %w", read.Error)
+	}
+
+	// 旧行必须先读进内存再重建表：直接 DropTable 会静默丢掉 LiveKit host/key/secret。
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Migrator().DropTable("sfu_configs"); err != nil {
+			return fmt.Errorf("migrate sfu_configs: drop legacy table: %w", err)
+		}
+		if err := tx.AutoMigrate(&model.SFUConfig{}); err != nil {
+			return fmt.Errorf("migrate sfu_configs: create provider table: %w", err)
+		}
+		if read.RowsAffected == 0 {
+			return nil
+		}
+		cfg := model.SFUConfig{
+			Provider:      "livekit",
+			LiveKitHost:   legacy.LiveKitHost,
+			LiveKitKey:    legacy.LiveKitKey,
+			LiveKitSecret: legacy.LiveKitSecret,
+			CreatedAt:     legacy.CreatedAt,
+			UpdatedAt:     legacy.UpdatedAt,
+		}
+		if err := tx.Create(&cfg).Error; err != nil {
+			return fmt.Errorf("migrate sfu_configs: backfill livekit row: %w", err)
+		}
+		return nil
+	})
+}
 
 // migrateBotTokensSchema 修复 bot_tokens DDL 中的 glebarez/modernec 不兼容问题：
 // 1) `permissions_json TEXT` 无反引号列名
@@ -189,9 +373,6 @@ func migrateBotTokensSchema(db *gorm.DB) error {
 
 // migrateEmailVerificationCodesSchema 清理 email_verification_codes 上历史残留的
 // 无反引号索引 DDL（glebarez 解析多行/无反引号索引定义时会 panic）。
-
-// migrateEmailVerificationCodesSchema 清理 email_verification_codes 上历史残留的
-// 无反引号索引 DDL（glebarez 解析多行/无反引号索引定义时会 panic）。
 func migrateEmailVerificationCodesSchema(db *gorm.DB) error {
 	if !db.Migrator().HasTable("email_verification_codes") {
 		return nil
@@ -213,26 +394,47 @@ func migrateDomainCUID2(db *gorm.DB) error {
 		ID   uint
 		UUID string
 	}
-	var rows []domainRow
-	if err := db.Table("domains").Select("id, uuid").Find(&rows).Error; err != nil {
-		return fmt.Errorf("load domains for cuid migration: %w", err)
+	// 所有引用域 UUID 的物理列；漏掉任何一张表都会留下孤儿引用。
+	refs := []struct{ table, column string }{
+		{table: "domain_members", column: "domain_uuid"},
+		{table: "room", column: "domain_uuid"},
+		{table: "domain_roles", column: "domain_uuid"},
+		{table: "domain_role_permissions", column: "domain_uuid"},
+		{table: "domain_room_groups", column: "domain_uuid"},
+		{table: "domain_room_layouts", column: "domain_uuid"},
+		{table: "user_domain_layout_items", column: "domain_uuid"},
+		{table: "domain_join_requests", column: "domain_uuid"},
+		{table: "domain_invites", column: "domain_uuid"},
+		{table: "domain_invite_redemptions", column: "domain_uuid"},
 	}
-	for _, row := range rows {
-		if !strings.Contains(row.UUID, "-") {
-			continue
+	// 单事务：任何一张引用表更新失败都回滚 domains.uuid，避免半迁移状态。
+	return db.Transaction(func(tx *gorm.DB) error {
+		var rows []domainRow
+		if err := tx.Table("domains").Select("id, uuid").Find(&rows).Error; err != nil {
+			return fmt.Errorf("load domains for cuid migration: %w", err)
 		}
-		next := cuid2.Generate()
-		if err := db.Table("domains").Where("id = ?", row.ID).Update("uuid", next).Error; err != nil {
-			return fmt.Errorf("migrate domain id %d: %w", row.ID, err)
+		for _, row := range rows {
+			if !strings.Contains(row.UUID, "-") {
+				continue
+			}
+			next := cuid2.Generate()
+			if err := tx.Table("domains").Where("id = ?", row.ID).Update("uuid", next).Error; err != nil {
+				return fmt.Errorf("migrate domain id %d: %w", row.ID, err)
+			}
+			for _, ref := range refs {
+				if err := tx.Table(ref.table).Where(ref.column+" = ?", row.UUID).Update(ref.column, next).Error; err != nil {
+					return fmt.Errorf("migrate %s for %s: %w", ref.table, row.UUID, err)
+				}
+			}
+			// announcements 以 scope_type=domain + scope_id 引用域，不可用 domain_uuid 列匹配。
+			if err := tx.Table("announcements").
+				Where("scope_type = ? AND scope_id = ?", model.AnnouncementScopeDomain, row.UUID).
+				Update("scope_id", next).Error; err != nil {
+				return fmt.Errorf("migrate announcements for %s: %w", row.UUID, err)
+			}
 		}
-		if err := db.Table("domain_members").Where("domain_uuid = ?", row.UUID).Update("domain_uuid", next).Error; err != nil {
-			return fmt.Errorf("migrate domain_members for %s: %w", row.UUID, err)
-		}
-		if err := db.Table("room").Where("domain_uuid = ?", row.UUID).Update("domain_uuid", next).Error; err != nil {
-			return fmt.Errorf("migrate rooms for %s: %w", row.UUID, err)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // migrateMuteUserUUID 把存量 mutes 表的数字用户外键回填为 UUID 字符串列，
@@ -332,56 +534,53 @@ func migrationModels() []any {
 		&model.Announcement{},
 		&model.AnnouncementRead{},
 		&model.PushToken{},
-		&model.PluginRegistration{},
-		&model.PluginConfig{},
-		&model.PluginKV{},
-		&model.PluginRequestLog{},
 		&model.RoomReadCursor{},
+		&model.StartupMarker{},
 	}
 }
 
-func autoMigrate() error {
+func autoMigrate(db *gorm.DB) error {
 	// domain_members 的 (domain_uuid, user_uuid) 要升级成唯一索引，必须先于 AutoMigrate：
 	// GORM 在 AutoMigrate 里会直接 CREATE UNIQUE INDEX，存量重复数据会让启动直接失败，
 	// 而 GORM 不会自己去重、也不会先 DROP 同名非唯一索引。
-	if err := migrateDomainMemberUniqueIndex(getDB()); err != nil {
+	if err := migrateDomainMemberUniqueIndex(db); err != nil {
 		return err
 	}
 	// 存量重复 nonce 必须先去重，否则 AutoMigrate/建唯一索引会让启动失败。
-	if err := migrateMessageNonceUniqueIndex(getDB()); err != nil {
+	if err := migrateMessageNonceUniqueIndex(db); err != nil {
 		return err
 	}
-	if err := getDB().AutoMigrate(migrationModels()...); err != nil {
+	if err := db.AutoMigrate(migrationModels()...); err != nil {
 		return err
 	}
 	// 新库在 AutoMigrate 建表后才能建出索引；旧库此时已是唯一索引，直接返回。
-	if err := migrateMessageNonceUniqueIndex(getDB()); err != nil {
+	if err := migrateMessageNonceUniqueIndex(db); err != nil {
 		return err
 	}
 	// 新增 last_read_message_id 后回填存量游标，避免同刻二级比较把旧行当成空 id。
-	if err := migrateRoomReadCursorLastReadMessageID(getDB()); err != nil {
+	if err := migrateRoomReadCursorLastReadMessageID(db); err != nil {
 		return err
 	}
-	if err := dropLegacyGuestSchema(getDB()); err != nil {
+	if err := dropLegacyGuestSchema(db); err != nil {
 		return err
 	}
-	if err := dropLegacyConversationColumns(getDB()); err != nil {
+	if err := dropLegacyConversationColumns(db); err != nil {
 		return err
 	}
-	if err := migrateMuteUserUUID(getDB()); err != nil {
+	if err := migrateMuteUserUUID(db); err != nil {
 		return err
 	}
-	if err := migrateUserGroupUserUUID(getDB()); err != nil {
+	if err := migrateUserGroupUserUUID(db); err != nil {
 		return err
 	}
-	if err := migrateConversationQueryIndexes(getDB()); err != nil {
+	if err := migrateConversationQueryIndexes(db); err != nil {
 		return err
 	}
 	// 会话活动表达式索引依赖 AutoMigrate 建好的表结构，放在调用链末尾。
-	if err := migrateConversationActivityIndex(getDB()); err != nil {
+	if err := migrateConversationActivityIndex(db); err != nil {
 		return err
 	}
-	return ensurePluginRequestLogUniqueIndex(getDB())
+	return nil
 }
 
 // migrateRoomReadCursorLastReadMessageID 回填存量游标行的 last_read_message_id。
@@ -395,18 +594,6 @@ func migrateRoomReadCursorLastReadMessageID(db *gorm.DB) error {
 	}
 	return db.Exec("UPDATE room_read_cursors SET last_read_message_id = last_read_message_uuid " +
 		"WHERE last_read_message_id IS NULL OR last_read_message_id = ''").Error
-}
-
-// ensurePluginRequestLogUniqueIndex 为存量库补齐 plugin_request_logs 的复合唯一索引。
-func ensurePluginRequestLogUniqueIndex(db *gorm.DB) error {
-	m := db.Migrator()
-	if !m.HasTable(&model.PluginRequestLog{}) {
-		return nil
-	}
-	if m.HasIndex(&model.PluginRequestLog{}, "idx_plugin_request_log_plugin_request") {
-		return nil
-	}
-	return db.Exec("CREATE UNIQUE INDEX idx_plugin_request_log_plugin_request ON plugin_request_logs (plugin_id, request_id)").Error
 }
 
 // legacyColumnDrop 描述一次幂等删列：目标表、列名，以及引用该列的前置索引。
@@ -495,8 +682,6 @@ func migrateConversationQueryIndexes(db *gorm.DB) error {
 	return nil
 }
 
-// migrateRoomPasswords 将存量明文房间密码升级为 bcrypt 哈希。
-
 // migrateMessageAuthorUUID 为存量消息回填稳定的作者 UUID，改名后历史消息仍可被本人编辑/删除。
 func migrateMessageAuthorUUID(db *gorm.DB) error {
 	if !db.Migrator().HasColumn("messages", "author_uuid") {
@@ -541,9 +726,6 @@ func EnsureDefaultDomain(db *gorm.DB, ownerUUID string) error {
 	}
 	return migrateDefaultDomain(db, ownerUUID)
 }
-
-// migrateDefaultDomain 创建默认 Domain、补齐 owner/成员；仅在首次创建默认 Domain 时，
-// 将无归属的存量房间归入其中。
 
 // migrateDefaultDomain 创建默认 Domain、补齐 owner/成员；仅在首次创建默认 Domain 时，
 // 将无归属的存量房间归入其中。

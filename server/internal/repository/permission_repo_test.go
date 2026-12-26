@@ -64,3 +64,26 @@ func TestSeedRolePermissionsIfEmptySeedsMissingRolePermissions(t *testing.T) {
 		t.Fatalf("expected %d permissions, got %d", len(model.DefaultRolePermissions["admin"]), len(codes))
 	}
 }
+
+func TestRevokeRolePermissionRemovesOnlyTargetCode(t *testing.T) {
+	repo := newPermissionTestRepo(t)
+
+	if err := repo.SyncRolePermissions("user", []string{model.PermRoomRead, model.PermDomainCreate}); err != nil {
+		t.Fatalf("sync role permissions: %v", err)
+	}
+	if err := repo.RevokeRolePermission("user", model.PermDomainCreate); err != nil {
+		t.Fatalf("revoke role permission: %v", err)
+	}
+	// 幂等：重复收回不报错
+	if err := repo.RevokeRolePermission("user", model.PermDomainCreate); err != nil {
+		t.Fatalf("revoke role permission twice: %v", err)
+	}
+
+	codes, err := repo.GetRolePermissions("user")
+	if err != nil {
+		t.Fatalf("get role permissions: %v", err)
+	}
+	if len(codes) != 1 || codes[0] != model.PermRoomRead {
+		t.Fatalf("expected only room:read to remain, got %#v", codes)
+	}
+}

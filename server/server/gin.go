@@ -3,31 +3,38 @@ package server
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"GOSpeak/internal/audit"
 	"GOSpeak/internal/authstate"
+	"GOSpeak/internal/authverify"
 	"GOSpeak/internal/bus"
 	"GOSpeak/internal/config"
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
+	hChat "GOSpeak/internal/handler/chat"
+	hDomain "GOSpeak/internal/handler/domain"
+	hInfra "GOSpeak/internal/handler/infra"
+	hRoom "GOSpeak/internal/handler/room"
+	hShared "GOSpeak/internal/handler/shared"
+	"GOSpeak/internal/health"
 	"GOSpeak/internal/jobs"
 	"GOSpeak/internal/livekitproxy"
 	"GOSpeak/internal/logger"
 	"GOSpeak/internal/metrics"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/plugin"
-	"GOSpeak/internal/plugin/gen"
 	"GOSpeak/internal/policy"
 	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/repository"
 	"GOSpeak/internal/router"
-	"GOSpeak/internal/service"
+	"GOSpeak/internal/service/account"
+	"GOSpeak/internal/service/chat"
+	"GOSpeak/internal/service/domain"
+	"GOSpeak/internal/service/infra"
+	"GOSpeak/internal/service/room"
 	"GOSpeak/internal/sfu"
 	"GOSpeak/internal/sfu/factory"
 	"GOSpeak/internal/signal"
@@ -35,8 +42,6 @@ import (
 	"GOSpeak/internal/ws"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nats-io/nats.go"
-	"google.golang.org/grpc"
 )
 
 type EnvEnum string
@@ -117,17 +122,17 @@ func StartGin(env EnvEnum) error {
 	roomLayoutRepo := repository.NewRoomLayoutRepository(db)
 	announcementRepo := repository.NewAnnouncementRepository(db)
 	pushTokenRepo := repository.NewPushTokenRepository(db)
-	sfuConfigSvc := service.NewSFUConfigService(sfuConfigRepo, cfg)
+	sfuConfigSvc := room.NewSFUConfigService(sfuConfigRepo, cfg)
 	if err := seedControlPlane(db, roleRepo, userRepo, permRepo, sfuConfigSvc); err != nil {
 		return fmt.Errorf("seed control plane: %w", err)
 	}
-	inviteSvc := service.NewInviteService(repository.NewDomainInviteRepository(db), domainRepo, cfg.StorageEncryptKey, cfg.JWTKey)
-	domainSvc, err := service.NewDomainService(domainRepo, domainRoleRepo, inviteSvc, repository.NewDomainCasbinAdapter(db))
+	inviteSvc := domain.NewInviteService(repository.NewDomainInviteRepository(db), domainRepo, cfg.StorageEncryptKey, cfg.JWTKey)
+	domainSvc, err := domain.NewDomainService(domainRepo, domainRoleRepo, inviteSvc, repository.NewDomainCasbinAdapter(db))
 	if err != nil {
 		return fmt.Errorf("failed to init domain casbin: %w", err)
 	}
-	domainLayoutSvc := service.NewDomainLayoutService(userDomainLayoutRepo)
-	joinRequestSvc := service.NewJoinRequestService(
+	domainLayoutSvc := domain.NewDomainLayoutService(userDomainLayoutRepo)
+	joinRequestSvc := domain.NewJoinRequestService(
 		repository.NewDBTxRunner(db),
 		repository.NewDomainJoinRequestRepository(db),
 		domainRepo,
@@ -135,7 +140,7 @@ func StartGin(env EnvEnum) error {
 	)
 	joinRequestSvc.SetMemberAddedHook(domainSvc.OnMemberAdded)
 
-	permSvc, err := service.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
+	permSvc, err := account.NewPermissionService(permRepo, repository.NewCasbinAdapter(db))
 	if err != nil {
 		return fmt.Errorf("failed to init casbin: %w", err)
 	}
@@ -145,24 +150,24 @@ func StartGin(env EnvEnum) error {
 
 	// 角色改名/删除后连锁重载权限缓存与 Casbin 策略（角色名是两者共用的 key），
 	// 由 RoleService 直接依赖 permSvc 实现，不再走回调注入。
-	roleSvc := service.NewRoleService(roleRepo, permSvc)
-	emailConfigSvc := service.NewEmailConfigService(emailConfigRepo, cfg)
-	emailSvc := service.NewEmailService(emailConfigSvc.ResolveConfig)
-	emailVerificationSvc := service.NewEmailVerificationService(emailVerificationRepo, userRepo, emailSvc, emailConfigSvc.ResolveConfig)
-	authSvc := service.NewAuthService(userRepo, emailConfigSvc, emailVerificationSvc)
-	service.SetBcryptCost(cfg.BcryptCost)
+	roleSvc := account.NewRoleService(roleRepo, permSvc)
+	emailConfigSvc := account.NewEmailConfigService(emailConfigRepo, cfg)
+	emailSvc := account.NewEmailService(emailConfigSvc.ResolveConfig)
+	emailVerificationSvc := account.NewEmailVerificationService(emailVerificationRepo, userRepo, emailSvc, emailConfigSvc.ResolveConfig)
+	authSvc := account.NewAuthService(userRepo, emailConfigSvc, emailVerificationSvc)
+	account.SetBcryptCost(cfg.BcryptCost)
 	pkg.AccessTokenTTL = cfg.JWTAccessTTLDuration()
 	pkg.RefreshTokenTTL = cfg.JWTRefreshTTLDuration()
 
-	storageSvc := service.NewStorageService(storageConfigRepo, cfg)
-	userSvc := service.NewUserService(userRepo)
-	userGroupSvc := service.NewUserGroupService(userGroupRepo)
-	oauthSvc := service.NewOAuthService(oauthProviderRepo, oauthAccountRepo, userRepo, cfg.OAuthAutoCreateUser)
-	roomSvc := service.NewRoomService(roomRepo)
-	messageSvc := service.NewMessageService(messageRepo, roomRepo, domainSvc, userRepo)
+	storageSvc := infra.NewStorageService(storageConfigRepo, cfg)
+	userSvc := account.NewUserService(userRepo)
+	userGroupSvc := domain.NewUserGroupService(userGroupRepo)
+	oauthSvc := account.NewOAuthService(oauthProviderRepo, oauthAccountRepo, userRepo, cfg.OAuthAutoCreateUser)
+	roomSvc := room.NewRoomService(roomRepo)
+	messageSvc := chat.NewMessageService(messageRepo, roomRepo, domainSvc, userRepo)
 	messageSvc.SetRoomReadCursorRepo(roomReadCursorRepo)
-	muteSvc := service.NewMuteService(muteRepo, userRepo)
-	pushTokenSvc := service.NewPushTokenService(pushTokenRepo)
+	muteSvc := chat.NewMuteService(muteRepo, userRepo)
+	pushTokenSvc := account.NewPushTokenService(pushTokenRepo)
 	var sfuProvider sfu.Provider = factory.NewDynamicProvider(sfuConfigSvc.ResolveConfig)
 
 	r := gin.New()
@@ -182,55 +187,43 @@ func StartGin(env EnvEnum) error {
 	wsHandler := ws.NewHandlerRegistry()
 
 	deliverer := bus.NewWSDeliverer(wsFanout)
-	initCfg, err := eventBusInitConfig(cfg, deliverer)
+	initCfg, err := bus.InitConfigFromAppConfig(cfg, deliverer)
 	if err != nil {
 		return err
 	}
-	eventBus, closeEventBus, err := bus.Init(initCfg)
+	busRuntime, err := bus.Init(initCfg)
 	if err != nil {
 		return fmt.Errorf("failed to init event bus: %w", err)
 	}
-
-	pluginLis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("failed to listen plugin api: %w", err)
-	}
-	grpcServer := grpc.NewServer()
-	hookRegistry := plugin.NewHookRegistry()
-	var pluginManager *plugin.Manager
-	hookDispatcher := plugin.NewHookDispatcher(hookRegistry, func(pluginID string) {
-		if pluginManager != nil {
-			_ = pluginManager.Disable(context.Background(), pluginID)
+	// bus.Init 之后、交给优雅关闭 goroutine 之前的任何提前返回都必须释放运行时，
+	// 否则已启动的内嵌消息服务/存储/作业队列会泄漏。
+	runtimeHandedToShutdown := false
+	defer func() {
+		if runtimeHandedToShutdown {
+			return
 		}
-	})
-	pages := plugin.NewPageProxy()
-	bp := plugin.NewBrowserProxy(pages, middleware.CurrentUserUUID)
+		if err := busRuntime.Close(); err != nil {
+			logger.WithComponent("EventBus").Warnf("close runtime after early return failed: %v", err)
+		}
+	}()
+	eventBus := busRuntime.Bus
 
 	permSvc.SetEventBus(eventBus)
 	domainSvc.SetEventBus(eventBus)
 	muteSvc.SetEventBus(eventBus)
 	messageSvc.SetEventBus(eventBus)
-	var natsConn *nats.Conn
 	instanceID := eventBus.InstanceID()
-	if nb, ok := eventBus.(*bus.NATSBus); ok {
-		natsConn = nb.Conn()
+	store := busRuntime.MembershipStore
+	if store == nil {
+		return fmt.Errorf("failed to init membership store: unavailable")
 	}
-
-	// membership KV: 强制 NATS（内嵌或外部 URL，bus.Init 已保证可用）。
-	store, backend, err := bus.ResolveMembershipStore(bus.ResolveMembershipConfig{
-		Prefix: cfg.NATSSubjectPrefix,
-		NATS:   natsConn,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to init membership store: %w", err)
-	}
-	logger.WithComponent("StateStore").Infof("ready backend=%s instance=%s", backend, instanceID)
+	logger.WithComponent("StateStore").Infof("ready backend=%s instance=%s", store.Backend(), instanceID)
 
 	var streamResolver signal.StreamNameResolver
 	if snr, ok := sfuProvider.(signal.StreamNameResolver); ok && sfuProvider.SupportsStream() {
 		streamResolver = snr
 	}
-	conversationSvc := service.NewConversationService(conversationRepo, messageRepo)
+	conversationSvc := chat.NewConversationService(conversationRepo, messageRepo)
 	conversationSvc.SetUserRepo(userRepo)
 	conversationSvc.SetEventBus(eventBus)
 	signalHub := signal.NewHubWithOptions(roomSvc, muteSvc, userSvc, permSvc, signal.HubOptions{
@@ -252,70 +245,42 @@ func StartGin(env EnvEnum) error {
 	signalHub.StartEmptyRoomReconciler(0)
 	// 内部事件统一经 InternalDispatcher 查表分发；未注册事件交回 Hub 处理远端状态同步。
 	dispatcher := bus.NewInternalDispatcher()
-	dispatcher.Register(service.EventPermissionsInvalidated, permSvc.OnRemoteInvalidate)
-	dispatcher.Register(service.EventDomainMembershipChanged, domainSvc.OnRemoteInvalidate)
-	dispatcher.Register(service.EventDomainPolicyChanged, domainSvc.OnRemotePolicyChanged)
-	dispatcher.Register(service.EventMuteChanged, muteSvc.OnRemoteInvalidate)
-	dispatcher.Register(service.EventMuteExpired, func(payload interface{}) {
-		if p, err := bus.DecodePayload[service.MuteExpiredPayload](payload); err == nil && p.UserUUID != "" {
+	dispatcher.Register(protocol.EventPermissionsInvalidated, permSvc.OnRemoteInvalidate)
+	dispatcher.Register(protocol.EventDomainMembershipChanged, domainSvc.OnRemoteInvalidate)
+	dispatcher.Register(protocol.EventDomainPolicyChanged, domainSvc.OnRemotePolicyChanged)
+	dispatcher.Register(protocol.EventMuteChanged, muteSvc.OnRemoteInvalidate)
+	dispatcher.Register(protocol.EventMuteExpired, func(payload interface{}) {
+		if p, err := bus.DecodePayload[protocol.MuteExpiredPayload](payload); err == nil && p.UserUUID != "" {
 			signalHub.BroadcastUnmute(p.UserUUID)
 		}
 	})
-	dispatcher.Register(service.EventDomainMemberAdded, func(payload interface{}) {
-		if p, err := bus.DecodePayload[service.DomainMemberAddedPayload](payload); err == nil && p.DomainUUID != "" && p.UserUUID != "" {
+	dispatcher.Register(protocol.EventDomainMemberAdded, func(payload interface{}) {
+		if p, err := bus.DecodePayload[protocol.DomainMemberAddedPayload](payload); err == nil && p.DomainUUID != "" && p.UserUUID != "" {
 			domainSvc.OnMemberAdded(p.DomainUUID, p.UserUUID)
 		}
 	})
-	dispatcher.Register(service.EventRoomListChanged, func(payload interface{}) {
-		if p, err := bus.DecodePayload[service.RoomListChangedPayload](payload); err == nil {
+	dispatcher.Register(protocol.EventRoomListChanged, func(payload interface{}) {
+		if p, err := bus.DecodePayload[protocol.RoomListChangedPayload](payload); err == nil {
 			signalHub.BroadcastRoomList(p.DomainUUID)
 		}
 	})
-	dispatcher.Register(protocol.EventMessageCreated, func(payload interface{}) {
-		hookDispatcher.Dispatch(context.Background(), protocol.EventMessageCreated, payload)
+	busRuntime.SetRemoteHook(func(event string, payload interface{}) {
+		if !dispatcher.Dispatch(event, payload) {
+			signalHub.HandleRemoteEvent(event, payload)
+		}
 	})
-	dispatcher.Register(protocol.EventMemberJoined, func(payload interface{}) {
-		hookDispatcher.Dispatch(context.Background(), protocol.EventMemberJoined, payload)
-	})
-	dispatcher.Register(protocol.EventMemberLeft, func(payload interface{}) {
-		hookDispatcher.Dispatch(context.Background(), protocol.EventMemberLeft, payload)
-	})
-	if nb, ok := eventBus.(*bus.NATSBus); ok {
-		nb.SetRemoteHook(func(event string, payload interface{}) {
-			if !dispatcher.Dispatch(event, payload) {
-				signalHub.HandleRemoteEvent(event, payload)
-			}
-		})
-	}
 
-	// JWT blacklist + signing key: 强制 NATS KV（bus.Init 保证内嵌或外部 NATS 可用）。
-	if natsConn == nil {
-		return fmt.Errorf("failed to init auth store: nats connection required")
-	}
-	authStore, err := bus.OpenAuthStore(bus.AuthStoreConfig{
-		Prefix: cfg.NATSSubjectPrefix,
-		NC:     natsConn,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to init auth store: %w", err)
+	// JWT blacklist + signing key（bus.Init 已确保认证存储可用）。
+	authStore := busRuntime.AuthStore
+	if authStore == nil {
+		return fmt.Errorf("failed to init auth store: unavailable")
 	}
 	authstate.SetBackend(authStore)
 	logger.WithComponent("AuthStore").Infof("ready backend=%s", authStore.Backend())
 
-	var jobQueue *bus.JobQueue
-	if nb, ok := eventBus.(*bus.NATSBus); ok && nb.Conn() != nil {
-		q, err := bus.OpenJobQueue(bus.JobQueueConfig{
-			Prefix: cfg.NATSSubjectPrefix,
-			NC:     nb.Conn(),
-		})
-		if err != nil {
-			logger.WithComponent("JobQueue").Warnf("unavailable: %v", err)
-		} else {
-			jobQueue = q
-		}
-	}
+	jobQueue := busRuntime.JobQueue
 	signalHub.SetupFanout(wsFanout, wsHandler)
-	sfuSvc := service.NewSFUService(sfuProvider, signalHub, domainSvc.IsMember)
+	sfuSvc := room.NewSFUService(sfuProvider, signalHub, domainSvc.IsMember)
 	resolveLiveKitSecret := func() string {
 		resolved, err := sfuConfigSvc.ResolveConfig()
 		if err != nil || resolved == nil {
@@ -336,72 +301,33 @@ func StartGin(env EnvEnum) error {
 		}
 		return cfg.LiveKitKey
 	}
-	signalH := handler.NewSignalHandler(sfuSvc, jobQueue, resolveLiveKitSecret, resolveLiveKitKey)
+	signalH := hRoom.NewSignalHandler(sfuSvc, jobQueue, resolveLiveKitSecret, resolveLiveKitKey)
 
-	authCookieCfg := handler.NewAuthCookieConfig(cfg)
-	authH := handler.NewAuthHandler(authSvc, authCookieCfg, permSvc)
+	authCookieCfg := hShared.NewAuthCookieConfig(cfg)
+	authH := hAccount.NewAuthHandler(authSvc, authCookieCfg, permSvc)
 	joinRequestSvc.SetEventBus(eventBus)
-	inviteJoinSvc := service.NewInviteJoinService(
+	inviteJoinSvc := domain.NewInviteJoinService(
 		repository.NewDBTxRunner(db), inviteSvc, joinRequestSvc,
 		repository.NewDomainInviteRepository(db), domainRepo, userRepo,
 		emailConfigSvc, emailVerificationSvc,
 	)
 	inviteJoinSvc.SetEventBus(eventBus)
 	inviteJoinSvc.SetMemberAddedHook(domainSvc.OnMemberAdded)
-	inviteH := handler.NewInviteHandler(inviteSvc, domainSvc, permSvc)
-	inviteJoinH := handler.NewInviteJoinHandler(inviteJoinSvc, authCookieCfg)
-	joinRequestH := handler.NewJoinRequestHandler(joinRequestSvc, domainSvc, permSvc)
+	inviteH := hDomain.NewInviteHandler(inviteSvc, domainSvc, permSvc)
+	inviteJoinH := hDomain.NewInviteJoinHandler(inviteJoinSvc, authCookieCfg)
+	joinRequestH := hDomain.NewJoinRequestHandler(joinRequestSvc, domainSvc, permSvc)
 	auditSvc := audit.NewService(db)
-	emailH := handler.NewEmailVerificationHandler(emailVerificationSvc)
-	emailConfigH := handler.NewEmailConfigHandler(emailConfigSvc)
-	userH := handler.NewUserHandler(userSvc, permSvc, auditSvc)
-	userGroupH := handler.NewUserGroupHandler(userGroupSvc, userSvc)
-	oauthH := handler.NewOAuthHandler(oauthSvc, authCookieCfg)
-	roleH := handler.NewRoleHandler(roleSvc)
-	roomH := handler.NewRoomHandler(roomSvc, permSvc, domainSvc, eventBus, auditSvc)
-	msgH := handler.NewMessageHandler(messageSvc, permSvc, roomSvc, domainSvc)
-	permH := handler.NewPermissionHandler(permSvc)
-	muteH := handler.NewMuteHandler(muteSvc, userSvc, signalHub, auditSvc)
-	pushTokenH := handler.NewPushTokenHandler(pushTokenSvc)
-	pluginRoot := "/app/plugins"
-	if appEnv == "test" {
-		if override := os.Getenv("GOSPEAK_TEST_PLUGIN_ROOT"); override != "" {
-			pluginRoot = override
-		}
-	}
-	pluginManager = plugin.NewManager(pluginRoot, func(_ context.Context, req *gen.RegisterRequest) (*gen.RegisterResponse, error) {
-		hookRegistry.Register(req.GetPluginId(), req.GetHookEndpoint(), req.GetHookTypes())
-		for _, page := range req.GetPages() {
-			if err := pages.Confirm(req.GetPluginId(), page.GetMode(), page.GetRoutePath(), page.GetEntryUrl()); err != nil {
-				return nil, err
-			}
-		}
-		return &gen.RegisterResponse{ApiEndpoint: pluginLis.Addr().String()}, nil
-	})
-	pluginManager.SetPageConfirmer(pages)
-	pluginManager.SetRegistrationStore(repository.NewPluginRegistrationStore(db))
-	apiSvc, err := plugin.NewAPIService(plugin.APIDeps{
-		UserSvc:    userSvc,
-		RoomSvc:    roomSvc,
-		MuteSvc:    muteSvc,
-		Auditor:    auditSvc,
-		ConfigRepo: plugin.NewPluginConfigStore(db),
-		KVRepo:     plugin.NewPluginKVStore(db),
-		Dedup:      plugin.NewPluginDedup(db),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to init plugin api service: %w", err)
-	}
-	apiSvc.WithStats(pluginManager)
-	gen.RegisterPluginAPIServiceServer(grpcServer, apiSvc)
-	pluginSvc := service.NewPluginService(db, pluginManager)
-	pluginH := handler.NewPluginHandler(pluginSvc)
-	// 管理面据此提示「插件运行层未就绪、需要安装运行时」。
-	pluginH.SetRuntimeStatusProvider(func() handler.PluginRuntimeStatus {
-		status := pluginManager.RuntimeStatus()
-		return handler.PluginRuntimeStatus{Ready: status.Ready, Reason: status.Reason, Hint: status.Hint}
-	})
-
+	emailH := hAccount.NewEmailVerificationHandler(emailVerificationSvc)
+	emailConfigH := hAccount.NewEmailConfigHandler(emailConfigSvc)
+	userH := hAccount.NewUserHandler(userSvc, permSvc, auditSvc)
+	userGroupH := hAccount.NewUserGroupHandler(userGroupSvc, userSvc)
+	oauthH := hAccount.NewOAuthHandler(oauthSvc, authCookieCfg)
+	roleH := hAccount.NewRoleHandler(roleSvc)
+	roomH := hRoom.NewRoomHandler(roomSvc, permSvc, domainSvc, eventBus, auditSvc)
+	msgH := hChat.NewMessageHandler(messageSvc, permSvc, roomSvc, domainSvc)
+	permH := hAccount.NewPermissionHandler(permSvc)
+	muteH := hChat.NewMuteHandler(muteSvc, userSvc, signalHub, auditSvc)
+	pushTokenH := hAccount.NewPushTokenHandler(pushTokenSvc)
 	// 临时禁言到期扫描：ListActiveMutes 会清理过期记录并触发 onExpired（广播 + SFU 恢复）。
 	// 之前的到期清理依赖查询路径惰性触发，无定时任务时到期后订阅端会残留静音状态。
 	// stop 必须保存并交给优雅关闭：否则关闭时扫描器仍在跑，会继续广播/调 SFU。
@@ -410,20 +336,26 @@ func StartGin(env EnvEnum) error {
 			logger.WithComponent("MuteExpiry").Warnf("scan expired mutes: %v", err)
 		}
 	}, time.Minute)
-	sfuConfigH := handler.NewSFUConfigHandler(sfuConfigSvc, signalHub)
-	storageH := handler.NewStorageHandler(storageSvc)
+	sfuConfigH := hRoom.NewSFUConfigHandler(sfuConfigSvc, signalHub)
+	storageH := hInfra.NewStorageHandler(storageSvc)
 	middleware.Configure(middleware.Dependencies{
 		PermissionChecker:      permSvc,
-		TokenVersionChecker:    authSvc,
 		DefaultPasswordChecker: authSvc.NeedsPasswordChange,
 		DomainChecker:          domainSvc.IsMember,
-		BlacklistChecker:       authstate.IsBlacklistedErr,
-		AuthCookieName:         cfg.AccessCookieName,
+		DomainExists: func(domainUUID string) bool {
+			_, err := domainSvc.GetByUUID(domainUUID)
+			return err == nil
+		},
+		AuthCookieName: cfg.AccessCookieName,
+	})
+	authverify.Configure(authverify.Dependencies{
+		TokenVersionChecker: authSvc,
+		BlacklistChecker:    authstate.IsBlacklistedErr,
 	})
 	// 改密/改角色成功后主动失效 token 版本缓存，消除 ≤1 TTL 的旧值窗口；
 	// 同时清默认口令门禁缓存，避免改密后新会话被旧 needsChange 结果误拦。
 	onIdentityChanged := func(userUUID string) {
-		middleware.InvalidateTokenVersion(userUUID)
+		authverify.InvalidateTokenVersion(userUUID)
 		middleware.ClearDefaultPasswordCache(userUUID)
 	}
 	authSvc.SetTokenVersionInvalidator(onIdentityChanged)
@@ -431,24 +363,24 @@ func StartGin(env EnvEnum) error {
 
 	startJobConsumers(jobQueue, eventBus.InstanceID(), signalHub, messageSvc, conversationSvc)
 
-	domainH := handler.NewDomainHandler(domainSvc, permSvc, auditSvc,
+	domainH := hDomain.NewDomainHandler(domainSvc, permSvc, auditSvc,
 		signalHub.KickUserFromDomain, signalHub.KickUserFromDomain,
 		func(serverUUID string) { signalHub.OnDomainDelete(serverUUID) })
-	domainLayoutH := handler.NewDomainLayoutHandler(domainLayoutSvc)
-	roomLayoutH := handler.NewRoomLayoutHandler(service.NewRoomLayoutService(roomLayoutRepo), permSvc, domainSvc, signalHub.BroadcastRoomList)
-	auditH := handler.NewAuditHandler(auditSvc)
-	announcementSvc := service.NewAnnouncementService(announcementRepo, domainRepo)
+	domainLayoutH := hDomain.NewDomainLayoutHandler(domainLayoutSvc)
+	roomLayoutH := hRoom.NewRoomLayoutHandler(room.NewRoomLayoutService(roomLayoutRepo), permSvc, domainSvc, signalHub.BroadcastRoomList)
+	auditH := hAccount.NewAuditHandler(auditSvc)
+	announcementSvc := chat.NewAnnouncementService(announcementRepo, domainRepo)
 	announcementSvc.SetEventBus(eventBus)
 	announcementSvc.SetDomainPermissionChecker(domainSvc.HasDomainPermission)
-	announcementH := handler.NewAnnouncementHandler(announcementSvc, permSvc)
-	conversationH := handler.NewConversationHandler(conversationSvc)
+	announcementH := hChat.NewAnnouncementHandler(announcementSvc, permSvc)
+	conversationH := hChat.NewConversationHandler(conversationSvc)
 
-	monitorH := handler.NewMonitorHandler(signalHub, cfg, newServerInfraStats(eventBus))
-	monitorH.SetPluginStats(pluginStatsProvider{manager: pluginManager})
-	systemUpdateH := handler.NewSystemUpdateHandler(service.NewSystemUpdateService())
+	healthCollector := health.NewCollector(signalHub, cfg.DBPath, newServerInfraStats(db, eventBus))
+	monitorH := hInfra.NewMonitorHandler(healthCollector)
+	systemUpdateH := hInfra.NewSystemUpdateHandler(infra.NewSystemUpdateService())
 
-	// Prometheus /metrics：业务指标快照 + HTTP 请求指标，可选用 METRICS_TOKEN 保护。
-	metricsSrv := metrics.New(func() metrics.Snapshot { return toMetricsSnapshot(monitorH.Collect()) })
+	// Prometheus /metrics：与 SSE 监控共用同一个 Collector 与 TTL 缓存，可选用 METRICS_TOKEN 保护。
+	metricsSrv := metrics.New(func() metrics.Snapshot { return toMetricsSnapshot(healthCollector.Collect()) })
 	r.Use(metricsSrv.Middleware())
 	metricsHandler := metrics.RequireToken(metricsSrv.Handler(), cfg.MetricsToken)
 	r.GET("/metrics", gin.WrapH(metricsHandler))
@@ -511,9 +443,6 @@ func StartGin(env EnvEnum) error {
 		Audit:        auditH,
 		Announcement: announcementH,
 		PushToken:    pushTokenH,
-		Plugin:       pluginH,
-		PageProxy:    pages,
-		BrowserProxy: bp,
 	})
 
 	port := cfg.ServerPort
@@ -557,65 +486,24 @@ func StartGin(env EnvEnum) error {
 		Addr:    ":" + port,
 		Handler: rootHandler,
 	}
-
-	go func() {
-		if err := grpcServer.Serve(pluginLis); err != nil {
-			logger.WithComponent("PluginAPI").Errorf("serve error: %v", err)
-		}
-	}()
-	// 插件运行层缺失不能拖垮主服务：Start 内部已降级为「插件禁用 + ERROR 日志」，
-	// 这里再兜底一次（任何返回错误都只记录，不 panic），保证裸机单二进制能起来。
-	if err := pluginManager.Start(context.Background()); err != nil {
-		logger.WithComponent("plugin").Errorf("plugin runtime init failed: %v; plugins disabled, main service continues", err)
-	}
+	// Shutdown 会等活跃 handler 返回：先让监控 SSE 长连接退出，避免被拖满 15s 超时。
+	srv.RegisterOnShutdown(monitorH.CloseStreams)
 
 	// 优雅关闭：监听系统信号，先关 WebSocket 连接再关 HTTP
+	runtimeHandedToShutdown = true
 	go runGracefulShutdown(shutdownDeps{
 		srv:                   srv,
 		signalHub:             signalHub,
 		wsUpgrader:            wsUpgrader,
 		auditSvc:              auditSvc,
-		closeEventBus:         closeEventBus,
+		closeRuntime:          busRuntime.Close,
 		stopMuteExpiryScanner: stopMuteExpiryScanner,
-		stopPluginManager: func(ctx context.Context) error {
-			_ = hookDispatcher.Close()
-			return pluginManager.Stop(ctx)
-		},
 	})
 
 	if err := serveHTTP(srv, cfg.TLSCertFile, cfg.TLSKeyFile); err != nil && err != http.ErrServerClosed {
 		logger.WithComponent("HTTP").Fatalf("listen error: %v", err)
 	}
 	return nil
-}
-
-// eventBusInitConfig 把进程配置映射为 bus.Init 参数。StoreDir 必须来自
-// cfg.NATStoreDirPath()：漏传时内嵌 NATS 会退回 MkdirTemp 临时目录，
-// JWT 签名密钥/黑名单/refresh-family 随重启丢失。单独抽出便于回归测试。
-func eventBusInitConfig(cfg *config.Config, deliverer bus.Deliverer) (bus.InitConfig, error) {
-	timeout, err := time.ParseDuration(cfg.NATSConnectTimeout)
-	if err != nil || timeout <= 0 {
-		timeout = 2 * time.Second
-	}
-
-	embeddedPort := 0
-	if cfg.NATSEmbeddedPort != "" {
-		p, err := strconv.Atoi(cfg.NATSEmbeddedPort)
-		if err != nil {
-			return bus.InitConfig{}, fmt.Errorf("invalid NATS_EMBEDDED_PORT %q: %w", cfg.NATSEmbeddedPort, err)
-		}
-		embeddedPort = p
-	}
-
-	return bus.InitConfig{
-		Prefix:         cfg.NATSSubjectPrefix,
-		Name:           cfg.NATSName,
-		ConnectTimeout: timeout,
-		EmbeddedPort:   embeddedPort,
-		StoreDir:       cfg.NATStoreDirPath(),
-		Deliverer:      deliverer,
-		WALPath:        cfg.NATSWALPath(),
-	}, nil
 }
 
 // serveHTTP 按 TLS 配置选择监听方式：两者均未配置时保持明文 HTTP/1.1；

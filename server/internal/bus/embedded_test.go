@@ -181,7 +181,7 @@ func TestInit_EmbeddedPortFixed(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
 
-	b, cleanup, err := Init(InitConfig{
+	rt, err := Init(InitConfig{
 		Prefix:       "gospeak",
 		EmbeddedPort: port,
 		Deliverer:    nopDeliverer{},
@@ -189,20 +189,23 @@ func TestInit_EmbeddedPortFixed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cleanup()
-	if b.Mode() != "embedded" {
-		t.Fatalf("mode = %q, want embedded", b.Mode())
+	defer func() {
+		if err := rt.Close(); err != nil {
+			t.Fatalf("close runtime: %v", err)
+		}
+	}()
+	if rt.Bus.Mode() != "embedded" {
+		t.Fatalf("mode = %q, want embedded", rt.Bus.Mode())
 	}
-	nb, ok := b.(*NATSBus)
-	if !ok {
+	if _, ok := rt.Bus.(*NATSBus); !ok {
 		t.Fatal("expected *NATSBus")
 	}
 	want := fmt.Sprintf("nats://127.0.0.1:%d", port)
-	if nb.Conn() == nil || nb.Conn().ConnectedUrl() != want {
+	if rt.embedded == nil || rt.embedded.ClientURL() != want || rt.Conn == nil {
 		got := ""
-		if nb.Conn() != nil {
-			got = nb.Conn().ConnectedUrl()
+		if rt.embedded != nil {
+			got = rt.embedded.ClientURL()
 		}
-		t.Fatalf("ConnectedUrl = %q, want %q", got, want)
+		t.Fatalf("ClientURL = %q, want %q (conn=%v)", got, want, rt.Conn)
 	}
 }

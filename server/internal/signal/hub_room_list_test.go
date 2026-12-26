@@ -2,8 +2,12 @@ package signal
 
 import (
 	"encoding/json"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
+
+	"GOSpeak/internal/bus"
 )
 
 func newTestHubWithKV(t *testing.T) *Hub {
@@ -71,4 +75,40 @@ func TestRoomList_EmptyRoomMembersNotNull(t *testing.T) {
 	if probe.Members == nil {
 		t.Fatalf("empty room serialized members as null, want []; wire: %s", b)
 	}
+}
+
+func TestRoomList_RemoteRoomInfoLockedUnderRLock(t *testing.T) {
+	h := newTestHubWithKV(t)
+	store := h.membershipStore.(*memStateStore)
+	store.mu.Lock()
+	for i := 0; i < 20; i++ {
+		key := roomKey("dom1", fmt.Sprintf("remote-%d", i))
+		store.rooms[key] = bus.RoomMembersSnapshot{Room: key}
+		store.metas[key] = bus.RoomMeta{Name: fmt.Sprintf("remote-%d", i), DomainUUID: "dom1"}
+	}
+	store.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			h.getMergedRoomsScoped("dom1", false)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			h.mu.Lock()
+			h.rooms[roomKey("dom1", "local")] = &Room{
+				Name:       "local",
+				Members:    map[string]*MemberInfo{},
+				ByIdentity: map[string]*MemberInfo{},
+				MicMuted:   map[string]bool{},
+				Speaking:   map[string]bool{},
+			}
+			h.mu.Unlock()
+		}
+	}()
+	wg.Wait()
 }

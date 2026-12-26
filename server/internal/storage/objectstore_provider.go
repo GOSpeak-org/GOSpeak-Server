@@ -82,17 +82,27 @@ func (p *ObjectStoreProvider) PresignUpload(key string, contentType string, size
 	}, nil
 }
 
+// maxUnboundedUploadBytes 是调用方未声明大小时 UploadFromReader 的兜底上限。
+// 后端接口 Put 只接受 []byte，无法真正流式上传；这里至少保证 io.ReadAll 不会
+// 对无限流/异常长流无界吃内存（handler 正常路径已按 MaxFileSize 预校验）。
+const maxUnboundedUploadBytes = 64 << 20 // 64 MiB
+
 func (p *ObjectStoreProvider) UploadFromReader(key string, reader io.Reader, size int64, contentType string) (string, error) {
-	var src io.Reader = reader
+	limit := int64(maxUnboundedUploadBytes)
 	if size > 0 {
-		src = io.LimitReader(reader, size+1)
+		limit = size
 	}
-	data, err := io.ReadAll(src)
+	// 多读 1 字节用于判断真实长度是否超出声明/上限。
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil {
 		return "", fmt.Errorf("read upload failed: %w", err)
 	}
-	if size > 0 && int64(len(data)) != size {
-		return "", fmt.Errorf("upload truncated: read %d of %d bytes", len(data), size)
+	if size > 0 {
+		if int64(len(data)) != size {
+			return "", fmt.Errorf("upload truncated: read %d of %d bytes", len(data), size)
+		}
+	} else if int64(len(data)) > limit {
+		return "", fmt.Errorf("upload exceeds %d bytes without declared size", limit)
 	}
 	if err := p.backend.Put(context.Background(), key, data, contentType); err != nil {
 		return "", err

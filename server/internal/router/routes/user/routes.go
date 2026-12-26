@@ -1,14 +1,14 @@
 package user
 
 import (
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/permcode"
 
 	"github.com/gin-gonic/gin"
 )
 
-func Register(r *gin.RouterGroup, h *handler.UserHandler) {
+func Register(r *gin.RouterGroup, h *hAccount.UserHandler) {
 	r.POST("/profile", h.GetProfile)
 	r.POST("/info", h.GetByName)
 	r.GET("/preset-avatars", h.PresetAvatars)
@@ -21,6 +21,6 @@ func Register(r *gin.RouterGroup, h *handler.UserHandler) {
 }
 
 // RegisterPushToken 挂载推送 token 上报（protected 组内）。
-func RegisterPushToken(r *gin.RouterGroup, h *handler.PushTokenHandler) {
+func RegisterPushToken(r *gin.RouterGroup, h *hAccount.PushTokenHandler) {
 	r.POST("/push-token", h.Register)
 }

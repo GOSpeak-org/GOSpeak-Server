@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
 
 	"github.com/gin-gonic/gin"
 )
@@ -12,7 +12,7 @@ import (
 func TestRegisterIncludesPresetAvatars(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/user"), &handler.UserHandler{})
+	Register(r.Group("/user"), &hAccount.UserHandler{})
 
 	methods := map[string]bool{}
 	for _, route := range r.Routes() {

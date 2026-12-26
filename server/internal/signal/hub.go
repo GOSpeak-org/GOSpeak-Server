@@ -93,15 +93,16 @@ type Hub struct {
 	kickBans map[string]time.Time
 	// muteCache 缓存 OnMemberSpeaking 的禁言查询结果，避免高频发言态上报打爆 DB。
 	// TTL 5s；禁言/解禁不主动失效缓存，最坏 5s 陈旧窗口（发言指示非安全边界，SFU 层仍强制执行静音）。
-	muteCache map[string]muteCacheEntry
-	// typing 记录「正在输入」的节流状态，避免每个按键都向房间广播。
+	muteCache *pkg.TTLCache[string, bool]
+	// typing 记录「正在输入」的节流状态，TTL 由 TTLCache 管理并按容量上限淘汰。
 	typingMu sync.Mutex
-	typing   map[string]*typingEntry
+	typing   *pkg.TTLCache[string, *typingEntry]
 	// pendingCleanups 是断连后延迟执行的 SFU 清理任务（key = roomKey\x00identity）。
 	// WS 抖动（切网/锁屏/代理超时/后端发布）断连时，若 grace 窗口内同一 identity 重新
 	// 加入同一房间则取消清理，避免媒体 participant 被立即移除导致「被踢」。
 	// 由 cleanupMu 保护。锁序固定为 cleanupMu → h.mu：宽限清理在 cleanupMu 内做
-	// live 检查与 dispatch，重连提交在同一个 cleanupMu 内提交成员关系，
+	// live 检查并标记 dispatch 中，dispatch 本身在锁外执行；重连提交在同一个
+	// cleanupMu 内提交成员关系（同 key 已在 dispatch 时等待其完成）。
 	// 任何路径都不得在持有 h.mu 时反向获取 cleanupMu。
 	pendingCleanups map[string]*pendingCleanup
 	cleanupMu       sync.Mutex
@@ -147,8 +148,8 @@ func NewHubWithOptions(store roomStore, mStore muteStore, uStore userStore, pChe
 		connSlots:       make(map[string]*connRoomSlots),
 		clientDomains:   make(map[string]string),
 		kickBans:        make(map[string]time.Time),
-		muteCache:       make(map[string]muteCacheEntry),
-		typing:          make(map[string]*typingEntry),
+		muteCache:       pkg.NewTTLCache[string, bool](muteCacheTTL, maxMuteCacheEntries),
+		typing:          pkg.NewTTLCache[string, *typingEntry](typingStaleAfter, maxTypingCacheEntries),
 		emptyRoomSeen:   make(map[string]int64),
 		pendingCleanups: make(map[string]*pendingCleanup),
 		disconnectGrace: opts.DisconnectGrace,

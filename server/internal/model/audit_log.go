@@ -12,7 +12,7 @@ type AuditLog struct {
 	ID         uint      `gorm:"primaryKey" json:"id"`
 	UUID       string    `gorm:"type:uuid;uniqueIndex" json:"uuid"`
 	ActorID    uint      `gorm:"index" json:"actor_id"`           // 操作者用户 ID
-	ActorKind  string    `gorm:"size:16;index" json:"actor_kind"` // user / plugin
+	ActorKind  string    `gorm:"size:16;index" json:"actor_kind"` // user
 	ActorUUID  string    `gorm:"index" json:"actor_uuid"`         // 操作者用户 UUID
 	ActorName  string    `gorm:"size:64" json:"actor_name"`       // 操作者用户名（冗余，便于追溯）
 	Action     string    `gorm:"size:48;index" json:"action"`     // 动作常量，见 audit 包

@@ -10,6 +10,7 @@ node_modules/
 /server/logs/
 /server/.env*
 /server/db/
+/server/data/
 *.db
 *.db-shm
 *.db-wal

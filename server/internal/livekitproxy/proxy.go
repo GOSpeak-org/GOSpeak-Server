@@ -3,6 +3,7 @@ package livekitproxy
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -393,11 +394,13 @@ func writeBadGateway(w http.ResponseWriter, err error) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusBadGateway)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	if encErr := json.NewEncoder(w).Encode(map[string]any{
 		"code": 6001,
 		"msg":  msg,
 		"data": nil,
-	})
+	}); encErr != nil {
+		log.Printf("[LiveKitProxy] write bad gateway response failed: %v", encErr)
+	}
 }
 
 type targetError string

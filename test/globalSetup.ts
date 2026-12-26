@@ -5,24 +5,20 @@ import {
 } from "node:child_process";
 import {
 	appendFileSync,
-	chmodSync,
-	copyFileSync,
-	cpSync,
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
-	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
-import { createServer } from "node:http";
+
+import { api, assertSuccess, getAdminToken } from "./helpers/api";
 
 const setupDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(setupDir, "..");
@@ -34,120 +30,6 @@ interface ServerState {
 	child: ChildProcessWithoutNullStreams;
 	dir: string;
 	port: number;
-	extra: PluginFixture;
-}
-
-interface PluginFixture {
-	root: string;
-	source: string;
-	pageURL: string;
-	pageServer: ReturnType<typeof createServer>;
-}
-
-interface ExtraServerInfo {
-	plugin_root?: string;
-	plugin_source?: string;
-	plugin_page_url?: string;
-}
-
-function preparePluginFixture(): PluginFixture {
-	const root = join(runtimeDir, "plugins");
-	const binDir = join(root, "bin");
-	const runtimeDownload = join(
-		root,
-		"runtime",
-		"download",
-		"node",
-		"v22.0.0",
-		"bin",
-	);
-	const runtimeBin = join(root, "runtime", "bin");
-	mkdirSync(binDir, { recursive: true });
-	mkdirSync(runtimeDownload, { recursive: true });
-	mkdirSync(runtimeBin, { recursive: true });
-	mkdirSync(join(root, "runtime", "credentials"), { recursive: true });
-	mkdirSync(join(root, "runtime", "state"), { recursive: true });
-
-	execFileSync("go", ["build", "-o", join(binDir, "gospeak.runtime"), "."], {
-		cwd: join(setupDir, "plugin", "testdata", "gospeak.runtime"),
-		stdio: "inherit",
-	});
-
-	const nodeBin = join(runtimeDownload, "node");
-	copyFileSync(process.execPath, nodeBin);
-	chmodSync(nodeBin, 0o755);
-	const link = join(runtimeBin, "node");
-	try {
-		if (existsSync(link) || lstatSync(link).isSymbolicLink())
-			rmSync(link, { force: true });
-	} catch {
-		// no existing link
-	}
-	symlinkSync(nodeBin, link);
-
-	const source = join(runtimeDir, "plugin-repo");
-	rmSync(source, { recursive: true, force: true });
-	mkdirSync(source, { recursive: true });
-	const fixtureDir = join(setupDir, "plugin", "testdata", "e2e-plugin");
-	for (const name of readdirSync(fixtureDir)) {
-		cpSync(join(fixtureDir, name), join(source, name), { recursive: true });
-	}
-	copyFileSync(
-		join(repoRoot, "app/server/plugin/proto/plugin.proto"),
-		join(source, "plugin.proto"),
-	);
-	cpSync(
-		join(repoRoot, "packages/plugin-sdk/node_modules"),
-		join(source, "vendor", "node_modules"),
-		{
-			recursive: true,
-			dereference: true,
-		},
-	);
-	writeFileSync(
-		join(source, "package.json"),
-		JSON.stringify(
-			{
-				name: "com.example.e2e",
-				version: "1.0.0",
-				private: true,
-				type: "module",
-			},
-			null,
-			2,
-		),
-	);
-	writeFileSync(
-		join(source, "package-lock.json"),
-		JSON.stringify(
-			{
-				name: "com.example.e2e",
-				version: "1.0.0",
-				lockfileVersion: 3,
-				requires: true,
-				packages: { "": { name: "com.example.e2e", version: "1.0.0" } },
-			},
-			null,
-			2,
-		),
-	);
-	if (!existsSync(join(source, ".git"))) {
-		execFileSync("git", ["init", "-q"], { cwd: source });
-		execFileSync("git", ["config", "user.email", "e2e@gospeak.invalid"], {
-			cwd: source,
-		});
-		execFileSync("git", ["config", "user.name", "GOSpeak E2E"], {
-			cwd: source,
-		});
-		execFileSync("git", ["add", "."], { cwd: source });
-		execFileSync("git", ["commit", "-q", "-m", "fixture"], { cwd: source });
-	}
-
-	const pageServer = createServer((_req, res) => {
-		res.writeHead(200, { "Content-Type": "text/html" });
-		res.end("<!doctype html><title>plugin e2e</title><p>ok</p>");
-	});
-	return { root, source, pageURL: "", pageServer };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -192,10 +74,7 @@ function getFreePort(): Promise<number> {
 	});
 }
 
-async function waitForServer(
-	state: ServerState,
-	extra: ExtraServerInfo,
-): Promise<void> {
+async function waitForServer(state: ServerState): Promise<void> {
 	const url = `http://127.0.0.1:${state.port}`;
 	const deadline = Date.now() + 90_000;
 	while (Date.now() < deadline) {
@@ -211,17 +90,7 @@ async function waitForServer(
 				if (body.status === "ok") {
 					writeFileSync(
 						serverInfoPath,
-						JSON.stringify(
-							{
-								url,
-								...extra,
-								plugin_root: state.extra.root,
-								plugin_source: state.extra.source,
-								plugin_page_url: state.extra.pageURL,
-							},
-							null,
-							2,
-						),
+						JSON.stringify({ url }, null, 2),
 					);
 					return;
 				}
@@ -268,6 +137,29 @@ function logTail(logFile: string, maxLines = 40): string {
 	return lines.slice(-maxLines).join("\n");
 }
 
+/**
+ * 集成套件里各模块都以普通用户身份自建域（验证成员/房间/邀请等业务），
+ * 而生产默认策略已从 user 角色收回 domain:create（仅 admin 默认持有，
+ * 需要时由管理员显式授予）。这里通过管理接口显式补齐该权限，复用真实
+ * 的角色授权路径，既保持被测服务与生产策略一致，也不把测试用户提升为 admin
+ * （其它用例仍依赖普通用户缺少 sfu:manage / mute:manage 等权限）。
+ */
+async function grantDomainCreateToUserRole(): Promise<void> {
+	const adminToken = await getAdminToken();
+	const current = await api<{ permissions: string[] }>(
+		"/api/v1/permission/role",
+		{ token: adminToken, body: { role: "user" } },
+	);
+	const codes = assertSuccess(current).permissions;
+	if (codes.includes("domain:create")) return;
+	assertSuccess(
+		await api("/api/v1/permission/sync", {
+			token: adminToken,
+			body: { role: "user", permissions: [...codes, "domain:create"] },
+		}),
+	);
+}
+
 export default async function setup(): Promise<() => Promise<void>> {
 	mkdirSync(runtimeDir, { recursive: true });
 
@@ -277,6 +169,7 @@ export default async function setup(): Promise<() => Promise<void>> {
 			serverInfoPath,
 			JSON.stringify({ url: externalUrl.replace(/\/$/, "") }, null, 2),
 		);
+		await grantDomainCreateToUserRole();
 		return async () => rmSync(runtimeDir, { recursive: true, force: true });
 	}
 
@@ -300,12 +193,6 @@ export default async function setup(): Promise<() => Promise<void>> {
 		);
 	}
 
-	const extra = preparePluginFixture();
-	const pagePort = await getFreePort();
-	await new Promise<void>((resolvePromise) =>
-		extra.pageServer.listen(pagePort, "127.0.0.1", resolvePromise),
-	);
-	extra.pageURL = `http://127.0.0.1:${pagePort}/`;
 	const port = await getFreePort();
 	const dir = mkdtempSync(join(runtimeDir, "server-"));
 	const logFile = join(dir, "server.log");
@@ -337,7 +224,9 @@ export default async function setup(): Promise<() => Promise<void>> {
 			// LiveKit，签名与进房 token 在本地生成；仅避免误连到本机 7880 上的真实服务。
 			LIVEKIT_HOST: "ws://livekit.invalid:7880",
 			LIVEKIT_KEY: "integration-test-key",
-			LIVEKIT_SECRET: "integration-test-secret",
+			// LiveKit 自身要求 secret ≥ 32 位，config.Validate 会在启动期拦截更短的值；
+			// 这里是明显非生产、不可达（livekit.invalid）的测试凭据，只为满足长度校验。
+			LIVEKIT_SECRET: "integration-test-secret-0123456789ab",
 			GIN_MODE: "release",
 			LOG_LEVEL: "warn",
 			STORAGE_TYPE: "local",
@@ -345,9 +234,6 @@ export default async function setup(): Promise<() => Promise<void>> {
 			STORAGE_LOCAL_DIR: join(dir, "uploads"),
 			EMAIL_ENABLED: "false",
 			JWT_KEY: "integration-test-jwt-key",
-			GOSPEAK_TEST_PLUGIN_ROOT: extra.root,
-			GOSPEAK_TEST_PLUGIN_SOURCE: extra.source,
-			GOSPEAK_TEST_PAGE_URL: extra.pageURL,
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -355,13 +241,9 @@ export default async function setup(): Promise<() => Promise<void>> {
 	child.stdout.on("data", (chunk: Buffer) => appendFileSync(logFile, chunk));
 	child.stderr.on("data", (chunk: Buffer) => appendFileSync(logFile, chunk));
 
-	const state: ServerState = { child, dir, port, extra };
+	const state: ServerState = { child, dir, port };
 	try {
-		await waitForServer(state, {
-			plugin_root: extra.root,
-			plugin_source: extra.source,
-			plugin_page_url: extra.pageURL,
-		});
+		await waitForServer(state);
 	} catch (error) {
 		// 启动失败不能留下孤儿进程/临时目录：先杀子进程，打印日志尾巴，再清理后重抛。
 		await stopServer(child);
@@ -374,10 +256,18 @@ export default async function setup(): Promise<() => Promise<void>> {
 	}
 	console.log(`[integration] server ready at http://127.0.0.1:${port}`);
 
+	try {
+		await grantDomainCreateToUserRole();
+	} catch (error) {
+		await stopServer(child);
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(serverInfoPath, { force: true });
+		throw error;
+	}
+
 	return async () => {
 		await stopServer(child);
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(serverInfoPath, { force: true });
-		extra.pageServer.close();
 	};
 }

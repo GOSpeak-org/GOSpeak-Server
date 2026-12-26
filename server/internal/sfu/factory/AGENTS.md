@@ -17,9 +17,9 @@ SFU provider 的注册表与运行时解析。
 
 ## DynamicProvider
 
-- 每 2 秒（`configCacheTTL`）内 `fingerprint` 不变则复用已解析配置，避免热路径反复重建 provider。
+- 2 秒（`configCacheTTL`）内直接返回已解析配置，不触发 `resolve`；TTL 过期后的并发刷新由 `resolveMu` 合并。
 - `fingerprint` 覆盖 `SFUProvider` + `LiveKit{Host,PublicURL,Key,Secret}`；**新增 provider 配置字段必须加进这里**，否则改了配置不生效。
-- `resolve` 失败时：TTL 内有旧缓存则继续用旧配置（热路径不全挂），否则透传错误。
+- `resolve` 失败时透传错误，TTL 内缓存不会被这次失败清掉；`ProviderName` 失败时回退最近缓存的 provider。
 - 持有旧 provider 时通过 `providerCloser` 关闭，防止资源泄漏。
 
 ## 新增 provider 的前置条件（缺一不可）

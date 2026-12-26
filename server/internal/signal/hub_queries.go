@@ -47,6 +47,12 @@ func (h *Hub) GetStats() HubStats {
 	return st
 }
 
+// SignalStats 以原始数值返回信令面统计，供 handler 侧窄接口消费（不暴露 HubStats 结构）。
+func (h *Hub) SignalStats() (roomCount, participantCount, onlineUserCount int, wsClientDropped uint64) {
+	st := h.GetStats()
+	return st.RoomCount, st.ParticipantCount, st.OnlineUserCount, st.WSClientDropped
+}
+
 func (h *Hub) GetSFURooms() []RoomInfo {
 	h.mu.RLock()
 	result := make([]RoomInfo, 0, len(h.rooms))
@@ -195,6 +201,7 @@ func (h *Hub) IsRoomMember(room, identity string) bool {
 	// 1. 优先读 KV（无锁，跨实例可见）
 	if h.membershipStore != nil {
 		kvCtx, kvCancel := kvTimeoutCtx()
+		defer kvCancel()
 		if snap, err := h.membershipStore.GetRoomMembers(kvCtx, room); err == nil {
 			for _, m := range snap.Members {
 				if m.Identity == identity {
@@ -202,7 +209,6 @@ func (h *Hub) IsRoomMember(room, identity string) bool {
 				}
 			}
 		}
-		kvCancel()
 	}
 
 	// 2. KV 未命中 → fallback 本地 map

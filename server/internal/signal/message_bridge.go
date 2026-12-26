@@ -4,16 +4,16 @@ import (
 	"GOSpeak/internal/model"
 	"GOSpeak/internal/permcode"
 	"GOSpeak/internal/pkg"
-	"GOSpeak/internal/protocol"
 	message "GOSpeak/internal/pkg/message"
+	"GOSpeak/internal/protocol"
 	"GOSpeak/internal/ws"
 )
 
 // messageSender abstracts message operations for the signal layer.
 // Satisfied by *service.MessageService.
 type messageSender interface {
-	Send(roomUUID string, actor message.Actor, content, replyTo, clientNonce string, mentions []string) (*message.DTO, error)
-	Edit(roomUUID, messageUUID string, actor message.Actor, content string) (*message.DTO, error)
+	Send(roomUUID string, actor message.Actor, content, replyTo, clientNonce string, mentions []string) (*protocol.MessageDTO, error)
+	Edit(roomUUID, messageUUID string, actor message.Actor, content string) (*protocol.MessageDTO, error)
 	Delete(roomUUID, messageUUID string, actor message.Actor, canDeleteOthers bool) error
 	React(roomUUID, messageUUID string, actor message.Actor, emoji string) error
 	Unreact(roomUUID, messageUUID string, actor message.Actor, emoji string) error

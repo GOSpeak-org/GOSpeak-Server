@@ -118,9 +118,6 @@ func (m *memStateStore) DeleteRoomMembersRev(ctx context.Context, room string, r
 	return nil
 }
 
-
-
-
 func (m *memStateStore) ListRoomNames(ctx context.Context) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -335,7 +332,7 @@ func (s *plainMemStateStore) DeleteRoomMembers(ctx context.Context, room string)
 	return nil
 }
 
-func (s *plainMemStateStore) ListRoomNames(ctx context.Context) ([]string, error)   { return nil, nil }
+func (s *plainMemStateStore) ListRoomNames(ctx context.Context) ([]string, error) { return nil, nil }
 
 func TestSyncRoomToStorePlain_HeartbeatRenewalDoesNotNotify(t *testing.T) {
 	store := newPlainMemStateStore()

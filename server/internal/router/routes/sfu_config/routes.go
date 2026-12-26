@@ -1,14 +1,14 @@
 package sfu_config
 
 import (
-	"GOSpeak/internal/handler"
+	hRoom "GOSpeak/internal/handler/room"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/permcode"
 
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterProtected(r *gin.RouterGroup, h *handler.SFUConfigHandler) {
+func RegisterProtected(r *gin.RouterGroup, h *hRoom.SFUConfigHandler) {
 	// 获取当前激活 provider 的配置
 	r.POST("/config", middleware.RequirePermission(permcode.PermSFUManage), h.Get)
 	// 获取实际生效的配置视图（含 env/DB 来源标注），供管理页展示

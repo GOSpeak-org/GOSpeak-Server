@@ -10,6 +10,7 @@ import (
 	"GOSpeak/internal/logger"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 )
 
 // EventStateRoomChanged 定义在 protocol/internal_events.go（单一事实源）。
@@ -109,9 +110,18 @@ func (h *Hub) syncAllLocalRoomsToStore() {
 		}
 	}
 	h.mu.RUnlock()
+	// 每个房间会串行走 2 次 KV 请求 + 内部发布；给心跳同步加上有界并发，
+	// 避免房间多时整轮超过 30s 心跳间隔。
+	var eg errgroup.Group
+	eg.SetLimit(8)
 	for _, key := range keys {
-		h.syncRoomToStore(key)
+		key := key
+		eg.Go(func() error {
+			h.syncRoomToStore(key)
+			return nil
+		})
 	}
+	_ = eg.Wait()
 }
 
 // syncRoomToStore merges this instance's local membership into shared KV.

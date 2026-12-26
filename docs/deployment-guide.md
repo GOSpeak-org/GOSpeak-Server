@@ -14,7 +14,7 @@ GOSpeak 实时音视频平台的部署文档。覆盖本地开发、Docker 部�
 | 组件 | 版本 | 用途 |
 |------|------|------|
 | Go | 1.27.4+ | 后端编译 (需要 CGO, 因 SQLite) |
-| Node.js | 22+ | 前端构建 (Vite) |
+| Node.js | 24+ | 前端构建 (Vite) |
 | pnpm | 10+ | monorepo 包管理 |
 | Docker | 24+ | 容器化部署 |
 | Docker Compose | v2 | 多服务编排 |
@@ -210,21 +210,6 @@ curl -fsSL https://raw.githubusercontent.com/GOSpeak-org/GOSpeak-Server/release/
 该形态无内置 Caddy，HTTPS 需自备反代指向 `8998` 或配置 `TLS_CERT` / `TLS_KEY`；局域网自用可直接访问 `http://<host>:8998`（但语音需要 HTTPS 或 localhost）。
 
 详见 [docs/deploy/binary.md](../../docs/deploy/binary.md)。
-
-### 4.5 插件运行时（可选）
-
-插件（能力插件/页面插件）是**可选能力**，核心会议、聊天、域管理与它无关。运行插件需要：
-
-- Node.js 22+（可来自系统 PATH，或放在 `/app/plugins/runtime/bin/node`）
-- 插件运行层二进制 `/app/plugins/bin/gospeak.runtime`（官方容器镜像自带）
-
-两者缺任何一个时，**主服务照常启动**，只是插件能力被禁用：
-
-```
-level=ERROR component=plugin msg="plugin runtime unavailable (…); plugins disabled, main service continues. 插件能力已禁用：需要 Node.js 22+，且插件运行层二进制（容器镜像自带 /app/plugins/bin/gospeak.runtime）必须存在；准备好后重启服务。"
-```
-
-想看当前状态：管理员调用 `GET /api/v1/plugin/list`（或 `GET /api/v1/plugin/runtime/list`），响应里的 `runtime` 字段会给出 `ready / reason / hint`；`ready=false` 时按 `hint` 补齐运行时并重启即可。裸机单二进制部署请安装 Node.js 22+ 并保证 `/app/plugins` 可写；用官方镜像的容器部署无需额外操作。
 
 ---
 

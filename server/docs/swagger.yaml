@@ -1,40 +1,30 @@
 basePath: /api/v1
 definitions:
-  handler.CreateRoomRequest:
+  account.LoginRequest:
     properties:
-      allow_audience:
-        type: boolean
-      audio_only:
-        type: boolean
-      description:
+      password:
         type: string
-      domain_uuid:
+      username:
         type: string
-      limit:
-        type: integer
-      name:
+    required:
+    - password
+    - username
+    type: object
+  account.RegisterRequest:
+    properties:
+      email:
+        type: string
+      email_code:
         type: string
       password:
         type: string
-      type:
+      username:
         type: string
     required:
-    - domain_uuid
-    - name
+    - password
+    - username
     type: object
-  handler.JoinRoomRequest:
-    properties:
-      domain_uuid:
-        type: string
-      password:
-        type: string
-      room:
-        example: my-room
-        type: string
-    required:
-    - room
-    type: object
-  handler.SyncRolePermissionsRequest:
+  account.SyncRolePermissionsRequest:
     properties:
       permissions:
         items:
@@ -46,45 +36,40 @@ definitions:
     - permissions
     - role
     type: object
-  handler.UpdateRoomRequest:
+  domain.InviteRegisterRequest:
     properties:
-      allow_audience:
-        type: boolean
-      audio_only:
-        type: boolean
-      description:
+      code:
         type: string
-      id:
-        type: integer
-      limit:
-        type: integer
-      name:
+      email:
+        type: string
+      email_code:
+        type: string
+      nickname:
+        type: string
+      password:
+        type: string
+      username:
         type: string
     required:
-    - id
+    - code
+    - password
+    - username
     type: object
-  handler.confirmUploadRequest:
-    properties:
-      object_key:
-        type: string
-    required:
-    - object_key
-    type: object
-  handler.domainUUIDOnlyRequest:
+  domain.domainUUIDOnlyRequest:
     properties:
       domain_uuid:
         type: string
     required:
     - domain_uuid
     type: object
-  handler.inviteJoinRequest:
+  domain.inviteJoinRequest:
     properties:
       code:
         type: string
       domain_uuid:
         type: string
     type: object
-  handler.joinApprovalConfigRequest:
+  domain.joinApprovalConfigRequest:
     properties:
       domain_uuid:
         type: string
@@ -93,7 +78,7 @@ definitions:
     required:
     - domain_uuid
     type: object
-  handler.listJoinRequestsRequest:
+  domain.listJoinRequestsRequest:
     properties:
       domain_uuid:
         type: string
@@ -108,7 +93,56 @@ definitions:
     required:
     - domain_uuid
     type: object
-  handler.presignUploadRequest:
+  domain.myJoinRequestsRequest:
+    properties:
+      domain_uuids:
+        items:
+          type: string
+        type: array
+    type: object
+  domain.reviewJoinRequest:
+    properties:
+      approve:
+        type: boolean
+      domain_uuid:
+        type: string
+      request_id:
+        type: integer
+    required:
+    - domain_uuid
+    - request_id
+    type: object
+  infra.UpdateStorageConfigRequest:
+    properties:
+      access_key:
+        type: string
+      allowed_types:
+        type: string
+      bucket:
+        type: string
+      endpoint:
+        type: string
+      max_file_size:
+        type: integer
+      path_prefix:
+        type: string
+      provider_type:
+        type: string
+      public_base_url:
+        type: string
+      region:
+        type: string
+      secret_key:
+        type: string
+    type: object
+  infra.confirmUploadRequest:
+    properties:
+      object_key:
+        type: string
+    required:
+    - object_key
+    type: object
+  infra.presignUploadRequest:
     properties:
       category:
         type: string
@@ -123,18 +157,6 @@ definitions:
     - content_type
     - file_name
     - file_size
-    type: object
-  handler.reviewJoinRequest:
-    properties:
-      approve:
-        type: boolean
-      domain_uuid:
-        type: string
-      request_id:
-        type: integer
-    required:
-    - domain_uuid
-    - request_id
     type: object
   pkg.ErrCode:
     enum:
@@ -220,78 +242,69 @@ definitions:
       msg:
         type: string
     type: object
-  service.GroupLayout:
+  room.CreateRoomRequest:
+    properties:
+      allow_audience:
+        type: boolean
+      audio_only:
+        type: boolean
+      description:
+        type: string
+      domain_uuid:
+        type: string
+      limit:
+        type: integer
+      name:
+        type: string
+      password:
+        type: string
+      type:
+        type: string
+    required:
+    - domain_uuid
+    - name
+    type: object
+  room.GroupLayout:
     properties:
       name:
         type: string
       rooms:
         items:
-          $ref: '#/definitions/service.RoomBrief'
+          $ref: '#/definitions/room.RoomBrief'
         type: array
       sort_order:
         type: integer
       uuid:
         type: string
     type: object
-  service.InviteRegisterRequest:
+  room.JoinRoomRequest:
     properties:
-      code:
-        type: string
-      email:
-        type: string
-      email_code:
-        type: string
-      nickname:
+      domain_uuid:
         type: string
       password:
         type: string
-      username:
+      room:
+        example: my-room
         type: string
     required:
-    - code
-    - password
-    - username
+    - room
     type: object
-  service.LayoutView:
+  room.LayoutView:
     properties:
       can_manage:
         type: boolean
       groups:
         items:
-          $ref: '#/definitions/service.GroupLayout'
+          $ref: '#/definitions/room.GroupLayout'
         type: array
       ungrouped:
         items:
-          $ref: '#/definitions/service.RoomBrief'
+          $ref: '#/definitions/room.RoomBrief'
         type: array
       ungrouped_position:
         type: integer
     type: object
-  service.LoginRequest:
-    properties:
-      password:
-        type: string
-      username:
-        type: string
-    required:
-    - password
-    - username
-    type: object
-  service.RegisterRequest:
-    properties:
-      email:
-        type: string
-      email_code:
-        type: string
-      password:
-        type: string
-      username:
-        type: string
-    required:
-    - password
-    - username
-    type: object
-  service.RoomBrief:
+  room.RoomBrief:
     properties:
       count:
         type: integer
@@ -306,28 +319,22 @@ definitions:
       uuid:
         type: string
     type: object
-  service.UpdateStorageConfigRequest:
+  room.UpdateRoomRequest:
     properties:
-      access_key:
+      allow_audience:
+        type: boolean
+      audio_only:
+        type: boolean
+      description:
         type: string
-      allowed_types:
-        type: string
-      bucket:
-        type: string
-      endpoint:
-        type: string
-      max_file_size:
+      id:
         type: integer
-      path_prefix:
+      limit:
+        type: integer
+      name:
         type: string
-      provider_type:
-        type: string
-      public_base_url:
-        type: string
-      region:
-        type: string
-      secret_key:
-        type: string
+    required:
+    - id
     type: object
 host: localhost:8998
 info:
@@ -663,7 +670,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/service.LoginRequest'
+          $ref: '#/definitions/account.LoginRequest'
       produces:
       - application/json
       responses:
@@ -740,7 +747,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/service.RegisterRequest'
+          $ref: '#/definitions/account.RegisterRequest'
       produces:
       - application/json
       responses:
@@ -790,7 +797,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.joinApprovalConfigRequest'
+          $ref: '#/definitions/domain.joinApprovalConfigRequest'
       produces:
       - application/json
       responses:
@@ -813,7 +820,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.listJoinRequestsRequest'
+          $ref: '#/definitions/domain.listJoinRequestsRequest'
       produces:
       - application/json
       responses:
@@ -836,7 +843,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.reviewJoinRequest'
+          $ref: '#/definitions/domain.reviewJoinRequest'
       produces:
       - application/json
       responses:
@@ -866,7 +873,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/service.LayoutView'
+            $ref: '#/definitions/room.LayoutView'
       summary: 读取域内房间分组布局
       tags:
       - 域
@@ -887,7 +894,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/service.LayoutView'
+            $ref: '#/definitions/room.LayoutView'
       summary: 保存域内房间分组与排序
       tags:
       - 域
@@ -901,7 +908,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.domainUUIDOnlyRequest'
+          $ref: '#/definitions/domain.domainUUIDOnlyRequest'
       produces:
       - application/json
       responses:
@@ -924,7 +931,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.inviteJoinRequest'
+          $ref: '#/definitions/domain.inviteJoinRequest'
       produces:
       - application/json
       responses:
@@ -947,7 +954,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.domainUUIDOnlyRequest'
+          $ref: '#/definitions/domain.domainUUIDOnlyRequest'
       produces:
       - application/json
       responses:
@@ -960,6 +967,29 @@ paths:
       summary: 查询加入申请状态
       tags:
       - 邀请
+  /invite/my-requests:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 域名 UUID 列表
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/domain.myJoinRequestsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pkg.Response'
+      security:
+      - BearerAuth: []
+      summary: 批量查询加入申请状态
+      tags:
+      - 邀请
   /invite/register:
     post:
       consumes:
@@ -970,7 +1000,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/service.InviteRegisterRequest'
+          $ref: '#/definitions/domain.InviteRegisterRequest'
       produces:
       - application/json
       responses:
@@ -1137,7 +1167,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.SyncRolePermissionsRequest'
+          $ref: '#/definitions/account.SyncRolePermissionsRequest'
       produces:
       - application/json
       responses:
@@ -1259,7 +1289,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.CreateRoomRequest'
+          $ref: '#/definitions/room.CreateRoomRequest'
       produces:
       - application/json
       responses:
@@ -1386,6 +1416,35 @@ paths:
       summary: 消息历史
       tags:
       - 消息
+  /room/messages/mark-read:
+    post:
+      consumes:
+      - application/json
+      description: 上报某房间已读到的最新消息，服务端幂等覆盖该用户在该房间的游标
+      parameters:
+      - description: 已读参数
+        in: body
+        name: request
+        required: true
+        schema:
+          properties:
+            message_uuid:
+              type: string
+            room_uuid:
+              type: string
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pkg.Response'
+      security:
+      - BearerAuth: []
+      summary: 标记房间已读
+      tags:
+      - 消息
   /room/messages/react:
     post:
       consumes:
@@ -1446,6 +1505,57 @@ paths:
       summary: 全文搜索文本房间消息
       tags:
       - 消息
+  /room/messages/since:
+    post:
+      consumes:
+      - application/json
+      description: 返回某房间 created_at 严格大于 since 的消息（ASC），用于断线重连后补齐缺口
+      parameters:
+      - description: 增量参数
+        in: body
+        name: request
+        required: true
+        schema:
+          properties:
+            limit:
+              type: integer
+            password:
+              type: string
+            room_uuid:
+              type: string
+            since:
+              type: string
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pkg.Response'
+      security:
+      - BearerAuth: []
+      summary: 按时间游标拉增量
+      tags:
+      - 消息
+  /room/messages/unread:
+    post:
+      consumes:
+      - application/json
+      description: 返回当前用户在各房间的已读游标与真实未读数（room_uuid / last_read_message_uuid / last_read_at
+        / unread_count）
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pkg.Response'
+      security:
+      - BearerAuth: []
+      summary: 未读游标列表
+      tags:
+      - 消息
   /room/update:
     post:
       consumes:
@@ -1457,7 +1567,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.UpdateRoomRequest'
+          $ref: '#/definitions/room.UpdateRoomRequest'
       produces:
       - application/json
       responses:
@@ -1513,7 +1623,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/handler.JoinRoomRequest'
+          $ref: '#/definitions/room.JoinRoomRequest'
       produces:
       - application/json
       responses:
@@ -1580,7 +1690,7 @@ paths:
         name: body
         required: true
         schema:
-          $ref: '#/definitions/handler.confirmUploadRequest'
+          $ref: '#/definitions/infra.confirmUploadRequest'
       produces:
       - application/json
       responses:
@@ -1631,7 +1741,7 @@ paths:
         name: body
         required: true
         schema:
-          $ref: '#/definitions/handler.presignUploadRequest'
+          $ref: '#/definitions/infra.presignUploadRequest'
       produces:
       - application/json
       responses:
@@ -1655,7 +1765,7 @@ paths:
         name: body
         required: true
         schema:
-          $ref: '#/definitions/service.UpdateStorageConfigRequest'
+          $ref: '#/definitions/infra.UpdateStorageConfigRequest'
       produces:
       - application/json
       responses:
@@ -1679,7 +1789,7 @@ paths:
         name: body
         required: true
         schema:
-          $ref: '#/definitions/service.UpdateStorageConfigRequest'
+          $ref: '#/definitions/infra.UpdateStorageConfigRequest'
       produces:
       - application/json
       responses:
@@ -1722,7 +1832,7 @@ paths:
       - 存储
   /system/update/check:
     get:
-      description: 拉取 GitHub 主体服务端 v* 发布并与当前版本比较，结果缓存 5 分钟；仅 admin 可访问
+      description: 拉取 GitHub 主体服务端 gospeak-server-v* 发布并与当前版本比较，结果缓存 5 分钟
       produces:
       - application/json
       responses:
@@ -2053,9 +2163,9 @@ paths:
         required: true
         schema:
           properties:
-            user_uuid:
-              type: string
             role:
+              type: string
+            user_uuid:
               type: string
           type: object
       produces:

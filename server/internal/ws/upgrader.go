@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"GOSpeak/internal/middleware"
-	"GOSpeak/internal/pkg"
+	"GOSpeak/internal/authverify"
 	"GOSpeak/internal/logger"
+	"GOSpeak/internal/pkg"
 )
 
 // ConnectPolicy 在 JWT 校验通过后、协议升级前对身份做一次策略判决。
@@ -127,7 +127,7 @@ func (u *Upgrader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims, code := middleware.VerifyToken(tokenStr)
+	claims, code := authverify.VerifyAccessToken(tokenStr)
 	if code != pkg.SUCCESS || claims == nil || claims.TokenType != pkg.AccessTokenType {
 		logger.WithComponent("WS").Infof("[ws] upgrade rejected: code=%s client=%s", code.String(), r.RemoteAddr)
 		w.WriteHeader(http.StatusUnauthorized)

@@ -26,16 +26,21 @@ type Deliverer interface {
 
 // EventBus 信号事件总线。
 type EventBus interface {
-	// PublishNamespace 先本地投递，再发布到 NATS（若可用）。
+	// PublishNamespace 先本地投递，再向其他实例广播。
 	PublishNamespace(ctx context.Context, event string, payload interface{}) error
-	// PublishRoom 先本地投递到 room，再发布到 NATS。
+	// PublishRoom 先本地投递到 room，再向其他实例广播。
 	PublishRoom(ctx context.Context, room, event string, payload interface{}) error
-	// PublishInternal 仅 NATS 发布（不经 WebSocket Deliverer），用于缓存失效等内部事件。
+	// PublishInternal 仅跨实例发布（不经 WebSocket Deliverer），用于缓存失效等内部事件。
 	PublishInternal(ctx context.Context, event string, payload interface{}) error
-	Mode() string // 固定 "embedded"
+	Mode() string // 当前实现模式（内嵌实现为 "embedded"）
 	IsConnected() bool
 	InstanceID() string
 	Close() error
+}
+
+// CacheBus 发布内部缓存失效事件（不经 WebSocket）。account/domain/chat 等服务只依赖这一最小面。
+type CacheBus interface {
+	PublishInternal(ctx context.Context, event string, payload interface{}) error
 }
 
 func NamespaceSubject(prefix string) string {

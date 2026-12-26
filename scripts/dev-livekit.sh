@@ -14,7 +14,7 @@ CONFIG="deploy/livekit/livekit.local.yaml"
 
 if [[ ! -x "$BIN" ]]; then
 	echo "未找到 $BIN，请先编译："
-	echo "  git clone --depth 1 --branch v1.13.11 https://github.com/livekit/livekit.git /tmp/lk-src"
+	echo "  git clone --depth 1 --branch v1.14.1 https://github.com/livekit/livekit.git /tmp/lk-src"
 	echo "  cd /tmp/lk-src && GOPROXY=https://goproxy.cn,direct go build -o \"$PWD/$BIN\" ./cmd/server"
 	exit 1
 fi

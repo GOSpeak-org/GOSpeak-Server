@@ -23,3 +23,13 @@
 - 事务边界：跨表写入用 `tx.go` 辅助，保证原子性（如邀请码兑换 + 入域）。
 - 新增仓储需在 `server/gin.go` 装配并注入对应 service。
 - 注意 `db_migrations.go` 中的幂等逻辑：重复执行必须安全。
+
+## 为什么不拆子包
+
+repository 保持单包是刻意选择，不是技术债。曾两次尝试按业务域垂直拆分，均放弃：
+
+1. **跨包测试辅助无法干净收编**：`sqlCaptureLogger` 在 chat / room 各有一个带不同方法（`reset` / `contains` / `joined`）的实现；`openIndexMigrationTestDB` / `migrationModels` / `indexState` 等定义在 `*_test.go`，测试文件不参与包编译，跨包无法 import。收编需把测试专用代码塞进生产包，制造职责污染。
+2. **共享迁移耦合紧**：`db.go` / `db_migrations.go` / `timeout.go` / `tx.go` 与所有 repo 交叉引用（`repoTimeoutCtx` 17 处、`dbDialect`、`SeedDefaultDomainRoles`），拆开必须导出一批本不该暴露的内部符号。
+3. **收益低**：repo 类型本身已各自独立，目录组织收益不足以抵消上述成本。
+
+service / handler 已按业务域拆分，repository 作为数据访问层保持聚合，反而是天然的分层边界。不要再次尝试拆分。

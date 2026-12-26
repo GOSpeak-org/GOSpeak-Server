@@ -97,6 +97,17 @@ func (r *PermissionRepository) EnsureRolePermissions(roleName string, permCodes 
 	return nil
 }
 
+// RevokeRolePermission 从指定角色移除单个权限（不存在时幂等返回）。
+func (r *PermissionRepository) RevokeRolePermission(roleName, code string) error {
+	var perm model.Permission
+	if err := r.db.Where("code = ?", code).First(&perm).Error; err != nil {
+		return nil
+	}
+	return r.db.
+		Where("role_name = ? AND permission_id = ?", roleName, perm.ID).
+		Delete(&model.RolePermission{}).Error
+}
+
 // GetAllRolePermissions 获取所有角色的权限映射
 func (r *PermissionRepository) GetAllRolePermissions() (map[string][]string, error) {
 	var rps []model.RolePermission

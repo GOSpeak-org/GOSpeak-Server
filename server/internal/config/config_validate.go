@@ -17,68 +17,77 @@ const (
 	minLiveKitSecretLen = 32
 )
 
-// placeholderSecrets 是文档/样例里出现过的占位密钥（小写、精确匹配）。
-// 它们能被公开检索到，等于公开签名密钥，绝不能在生产通过校验。
-var placeholderSecrets = map[string]struct{}{
-	"change-me":        {},
-	"change_me":        {},
-	"changeit":         {},
-	"changeme":         {},
-	"please-change-me": {},
-	"please_change_me": {},
-	"pleasechangeme":   {},
-	"default":          {},
-	"default-secret":   {},
-	"default_secret":   {},
-	"replace-me":       {},
-	"replace_me":       {},
-	"replaceme":        {},
-	"your-secret":      {},
-	"your_secret":      {},
-	"yoursecret":       {},
-	"secret":           {},
-	"password":         {},
-	"passwd":           {},
-	"admin":            {},
-	"root":             {},
-	"test":             {},
-	"demo":             {},
-	"example":          {},
-	"sample":           {},
-	"placeholder":      {},
-	"todo":             {},
-	"fixme":            {},
-	"jwt-key":          {},
-	"jwtkey":           {},
-	"jwt_secret":       {},
-	"livekit-key":      {},
-	"livekit_key":      {},
-	"livekit-secret":   {},
-	"livekit_secret":   {},
-	"api-key":          {},
-	"api_key":          {},
-	"apikey":           {},
-	"api-secret":       {},
-	"api_secret":       {},
+// placeholderSecretRule 是占位密钥黑名单的一条规则：value 必须小写。
+// substring 为 true 时按子串命中（覆盖 "change-me-123"、"my-example-secret" 这类变体），
+// 否则只做整值精确匹配。
+type placeholderSecretRule struct {
+	value     string
+	substring bool
 }
 
-// weakSecretMarkers 命中即视为占位值（小写子串匹配），
-// 覆盖 "change-me-please-123"、"my-example-secret" 这类变体。
-var weakSecretMarkers = []string{
-	"change-me",
-	"change_me",
-	"changeme",
-	"please-change",
-	"please_change",
-	"replace-me",
-	"replace_me",
-	"your-secret",
-	"your_secret",
-	"default-secret",
-	"default_secret",
-	"placeholder",
-	"example-secret",
-	"example_secret",
+// placeholderSecretRules 是占位密钥识别的单一事实源。
+// 精确集合与子串标记都由这一份数据派生，新增占位词只改这里。
+// 这些值能被公开检索到，等于公开签名密钥，绝不能在生产通过校验。
+var placeholderSecretRules = []placeholderSecretRule{
+	// 常见分隔符变体：按子串匹配。
+	{value: "change-me", substring: true},
+	{value: "change_me", substring: true},
+	{value: "changeme", substring: true},
+	{value: "please-change", substring: true},
+	{value: "please_change", substring: true},
+	{value: "replace-me", substring: true},
+	{value: "replace_me", substring: true},
+	{value: "your-secret", substring: true},
+	{value: "your_secret", substring: true},
+	{value: "default-secret", substring: true},
+	{value: "default_secret", substring: true},
+	{value: "placeholder", substring: true},
+	{value: "example-secret", substring: true},
+	{value: "example_secret", substring: true},
+	// 整值占位词。
+	{value: "changeit"},
+	{value: "default"},
+	{value: "replaceme"},
+	{value: "yoursecret"},
+	{value: "secret"},
+	{value: "password"},
+	{value: "passwd"},
+	{value: "admin"},
+	{value: "root"},
+	{value: "test"},
+	{value: "demo"},
+	{value: "example"},
+	{value: "sample"},
+	{value: "todo"},
+	{value: "fixme"},
+	{value: "jwt-key"},
+	{value: "jwtkey"},
+	{value: "jwt_secret"},
+	{value: "livekit-key"},
+	{value: "livekit_key"},
+	{value: "livekit-secret"},
+	{value: "livekit_secret"},
+	{value: "api-key"},
+	{value: "api_key"},
+	{value: "apikey"},
+	{value: "api-secret"},
+	{value: "api_secret"},
+}
+
+var placeholderSecrets, weakSecretMarkers = derivePlaceholderSecretMatchers()
+
+// derivePlaceholderSecretMatchers 从 placeholderSecretRules 派生精确匹配集合与子串标记，
+// 保证两条判定路径永远来自同一份数据。
+func derivePlaceholderSecretMatchers() (map[string]struct{}, []string) {
+	exact := make(map[string]struct{}, len(placeholderSecretRules))
+	markers := make([]string, 0, len(placeholderSecretRules))
+	for _, rule := range placeholderSecretRules {
+		exact[rule.value] = struct{}{}
+		if rule.substring {
+			markers = append(markers, rule.value)
+		}
+	}
+	return exact, markers
 }
 
 // isPlaceholderSecret 判断密钥是否为空、占位值或明显低熵值（如全同字符）。

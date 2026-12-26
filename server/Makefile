@@ -71,13 +71,6 @@ web:
 sync-web:
 	$(call sync_web)
 
-# Bot 基础插件 assets 已纳入源码 go:embed（internal/plugin/builtin/botbase/assets）。
-# 无需额外 sync 步骤；编译二进制时自动嵌入，启动时同步拉起。
-bot-embed-check:
-	@test -f internal/plugin/builtin/botbase/assets/manifest.json
-	@test -f internal/plugin/builtin/botbase/assets/default_config.json
-	@echo "✓  bot-base embed assets present"
-
 # ── Linux ─────────────────────────────────────────────────────
 linux: linux-amd64 linux-arm64
 

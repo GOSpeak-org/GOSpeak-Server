@@ -542,7 +542,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/service.LoginRequest"
+                            "$ref": "#/definitions/account.LoginRequest"
                         }
                     }
                 ],
@@ -665,7 +665,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/service.RegisterRequest"
+                            "$ref": "#/definitions/account.RegisterRequest"
                         }
                     }
                 ],
@@ -748,7 +748,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.joinApprovalConfigRequest"
+                            "$ref": "#/definitions/domain.joinApprovalConfigRequest"
                         }
                     }
                 ],
@@ -786,7 +786,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.listJoinRequestsRequest"
+                            "$ref": "#/definitions/domain.listJoinRequestsRequest"
                         }
                     }
                 ],
@@ -824,7 +824,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.reviewJoinRequest"
+                            "$ref": "#/definitions/domain.reviewJoinRequest"
                         }
                     }
                 ],
@@ -865,7 +865,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/service.LayoutView"
+                            "$ref": "#/definitions/room.LayoutView"
                         }
                     }
                 }
@@ -898,7 +898,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/service.LayoutView"
+                            "$ref": "#/definitions/room.LayoutView"
                         }
                     }
                 }
@@ -928,7 +928,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.domainUUIDOnlyRequest"
+                            "$ref": "#/definitions/domain.domainUUIDOnlyRequest"
                         }
                     }
                 ],
@@ -966,7 +966,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.inviteJoinRequest"
+                            "$ref": "#/definitions/domain.inviteJoinRequest"
                         }
                     }
                 ],
@@ -1004,7 +1004,45 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.domainUUIDOnlyRequest"
+                            "$ref": "#/definitions/domain.domainUUIDOnlyRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pkg.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/invite/my-requests": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "邀请"
+                ],
+                "summary": "批量查询加入申请状态",
+                "parameters": [
+                    {
+                        "description": "域名 UUID 列表",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/domain.myJoinRequestsRequest"
                         }
                     }
                 ],
@@ -1037,7 +1075,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/service.InviteRegisterRequest"
+                            "$ref": "#/definitions/domain.InviteRegisterRequest"
                         }
                     }
                 ],
@@ -1071,7 +1109,7 @@ const docTemplate = `{
                 "summary": "取消禁言",
                 "parameters": [
                     {
-                        "description": "用户 ID",
+                        "description": "用户 UUID",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1194,7 +1232,7 @@ const docTemplate = `{
                 "summary": "查询禁言状态",
                 "parameters": [
                     {
-                        "description": "用户 ID",
+                        "description": "用户 UUID",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1312,7 +1350,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.SyncRolePermissionsRequest"
+                            "$ref": "#/definitions/account.SyncRolePermissionsRequest"
                         }
                     }
                 ],
@@ -1511,7 +1549,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.CreateRoomRequest"
+                            "$ref": "#/definitions/room.CreateRoomRequest"
                         }
                     }
                 ],
@@ -1710,6 +1748,53 @@ const docTemplate = `{
                 }
             }
         },
+        "/room/messages/mark-read": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "上报某房间已读到的最新消息，服务端幂等覆盖该用户在该房间的游标",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "消息"
+                ],
+                "summary": "标记房间已读",
+                "parameters": [
+                    {
+                        "description": "已读参数",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "message_uuid": {
+                                    "type": "string"
+                                },
+                                "room_uuid": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pkg.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/room/messages/react": {
             "post": {
                 "security": [
@@ -1807,6 +1892,87 @@ const docTemplate = `{
                 }
             }
         },
+        "/room/messages/since": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回某房间 created_at 严格大于 since 的消息（ASC），用于断线重连后补齐缺口",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "消息"
+                ],
+                "summary": "按时间游标拉增量",
+                "parameters": [
+                    {
+                        "description": "增量参数",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "limit": {
+                                    "type": "integer"
+                                },
+                                "password": {
+                                    "type": "string"
+                                },
+                                "room_uuid": {
+                                    "type": "string"
+                                },
+                                "since": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pkg.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/room/messages/unread": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回当前用户在各房间的已读游标与真实未读数（room_uuid / last_read_message_uuid / last_read_at / unread_count）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "消息"
+                ],
+                "summary": "未读游标列表",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pkg.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/room/update": {
             "post": {
                 "security": [
@@ -1832,7 +1998,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.UpdateRoomRequest"
+                            "$ref": "#/definitions/room.UpdateRoomRequest"
                         }
                     }
                 ],
@@ -1915,7 +2081,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.JoinRoomRequest"
+                            "$ref": "#/definitions/room.JoinRoomRequest"
                         }
                     }
                 ],
@@ -2027,7 +2193,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.confirmUploadRequest"
+                            "$ref": "#/definitions/infra.confirmUploadRequest"
                         }
                     }
                 ],
@@ -2110,7 +2276,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/handler.presignUploadRequest"
+                            "$ref": "#/definitions/infra.presignUploadRequest"
                         }
                     }
                 ],
@@ -2149,7 +2315,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/service.UpdateStorageConfigRequest"
+                            "$ref": "#/definitions/infra.UpdateStorageConfigRequest"
                         }
                     }
                 ],
@@ -2188,7 +2354,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/service.UpdateStorageConfigRequest"
+                            "$ref": "#/definitions/infra.UpdateStorageConfigRequest"
                         }
                     }
                 ],
@@ -2253,7 +2419,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "拉取 GitHub 主体服务端 v* 发布并与当前版本比较，结果缓存 5 分钟；仅 admin 可访问",
+                "description": "拉取 GitHub 主体服务端 gospeak-server-v* 发布并与当前版本比较，结果缓存 5 分钟",
                 "produces": [
                     "application/json"
                 ],
@@ -2798,10 +2964,10 @@ const docTemplate = `{
                         "schema": {
                             "type": "object",
                             "properties": {
-                                "user_uuid": {
+                                "role": {
                                     "type": "string"
                                 },
-                                "role": {
+                                "user_uuid": {
                                     "type": "string"
                                 }
                             }
@@ -2820,58 +2986,43 @@ const docTemplate = `{
         }
     },
     "definitions": {
-        "handler.CreateRoomRequest": {
+        "account.LoginRequest": {
             "type": "object",
             "required": [
-                "domain_uuid",
-                "name"
+                "password",
+                "username"
             ],
             "properties": {
-                "allow_audience": {
-                    "type": "boolean"
-                },
-                "audio_only": {
-                    "type": "boolean"
-                },
-                "description": {
+                "password": {
                     "type": "string"
                 },
-                "domain_uuid": {
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "account.RegisterRequest": {
+            "type": "object",
+            "required": [
+                "password",
+                "username"
+            ],
+            "properties": {
+                "email": {
                     "type": "string"
                 },
-                "limit": {
-                    "type": "integer"
-                },
-                "name": {
+                "email_code": {
                     "type": "string"
                 },
                 "password": {
                     "type": "string"
                 },
-                "type": {
+                "username": {
                     "type": "string"
                 }
             }
         },
-        "handler.JoinRoomRequest": {
-            "type": "object",
-            "required": [
-                "room"
-            ],
-            "properties": {
-                "domain_uuid": {
-                    "type": "string"
-                },
-                "password": {
-                    "type": "string"
-                },
-                "room": {
-                    "type": "string",
-                    "example": "my-room"
-                }
-            }
-        },
-        "handler.SyncRolePermissionsRequest": {
+        "account.SyncRolePermissionsRequest": {
             "type": "object",
             "required": [
                 "permissions",
@@ -2889,44 +3040,35 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.UpdateRoomRequest": {
+        "domain.InviteRegisterRequest": {
             "type": "object",
             "required": [
-                "id"
+                "code",
+                "password",
+                "username"
             ],
             "properties": {
-                "allow_audience": {
-                    "type": "boolean"
-                },
-                "audio_only": {
-                    "type": "boolean"
-                },
-                "description": {
+                "code": {
                     "type": "string"
                 },
-                "id": {
-                    "type": "integer"
+                "email": {
+                    "type": "string"
                 },
-                "limit": {
-                    "type": "integer"
+                "email_code": {
+                    "type": "string"
                 },
-                "name": {
+                "nickname": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "username": {
                     "type": "string"
                 }
             }
         },
-        "handler.confirmUploadRequest": {
-            "type": "object",
-            "required": [
-                "object_key"
-            ],
-            "properties": {
-                "object_key": {
-                    "type": "string"
-                }
-            }
-        },
-        "handler.domainUUIDOnlyRequest": {
+        "domain.domainUUIDOnlyRequest": {
             "type": "object",
             "required": [
                 "domain_uuid"
@@ -2937,7 +3079,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.inviteJoinRequest": {
+        "domain.inviteJoinRequest": {
             "type": "object",
             "properties": {
                 "code": {
@@ -2948,7 +3090,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.joinApprovalConfigRequest": {
+        "domain.joinApprovalConfigRequest": {
             "type": "object",
             "required": [
                 "domain_uuid"
@@ -2962,7 +3104,7 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.listJoinRequestsRequest": {
+        "domain.listJoinRequestsRequest": {
             "type": "object",
             "required": [
                 "domain_uuid"
@@ -2985,7 +3127,82 @@ const docTemplate = `{
                 }
             }
         },
-        "handler.presignUploadRequest": {
+        "domain.myJoinRequestsRequest": {
+            "type": "object",
+            "properties": {
+                "domain_uuids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "domain.reviewJoinRequest": {
+            "type": "object",
+            "required": [
+                "domain_uuid",
+                "request_id"
+            ],
+            "properties": {
+                "approve": {
+                    "type": "boolean"
+                },
+                "domain_uuid": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "infra.UpdateStorageConfigRequest": {
+            "type": "object",
+            "properties": {
+                "access_key": {
+                    "type": "string"
+                },
+                "allowed_types": {
+                    "type": "string"
+                },
+                "bucket": {
+                    "type": "string"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "max_file_size": {
+                    "type": "integer"
+                },
+                "path_prefix": {
+                    "type": "string"
+                },
+                "provider_type": {
+                    "type": "string"
+                },
+                "public_base_url": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "secret_key": {
+                    "type": "string"
+                }
+            }
+        },
+        "infra.confirmUploadRequest": {
+            "type": "object",
+            "required": [
+                "object_key"
+            ],
+            "properties": {
+                "object_key": {
+                    "type": "string"
+                }
+            }
+        },
+        "infra.presignUploadRequest": {
             "type": "object",
             "required": [
                 "category",
@@ -3004,24 +3221,6 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "file_size": {
-                    "type": "integer"
-                }
-            }
-        },
-        "handler.reviewJoinRequest": {
-            "type": "object",
-            "required": [
-                "domain_uuid",
-                "request_id"
-            ],
-            "properties": {
-                "approve": {
-                    "type": "boolean"
-                },
-                "domain_uuid": {
-                    "type": "string"
-                },
-                "request_id": {
                     "type": "integer"
                 }
             }
@@ -3117,7 +3316,40 @@ const docTemplate = `{
                 }
             }
         },
-        "service.GroupLayout": {
+        "room.CreateRoomRequest": {
+            "type": "object",
+            "required": [
+                "domain_uuid",
+                "name"
+            ],
+            "properties": {
+                "allow_audience": {
+                    "type": "boolean"
+                },
+                "audio_only": {
+                    "type": "boolean"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "domain_uuid": {
+                    "type": "string"
+                },
+                "limit": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "room.GroupLayout": {
             "type": "object",
             "properties": {
                 "name": {
@@ -3126,7 +3358,7 @@ const docTemplate = `{
                 "rooms": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/service.RoomBrief"
+                        "$ref": "#/definitions/room.RoomBrief"
                     }
                 },
                 "sort_order": {
@@ -3137,35 +3369,25 @@ const docTemplate = `{
                 }
             }
         },
-        "service.InviteRegisterRequest": {
+        "room.JoinRoomRequest": {
             "type": "object",
             "required": [
-                "code",
-                "password",
-                "username"
+                "room"
             ],
             "properties": {
-                "code": {
-                    "type": "string"
-                },
-                "email": {
-                    "type": "string"
-                },
-                "email_code": {
-                    "type": "string"
-                },
-                "nickname": {
+                "domain_uuid": {
                     "type": "string"
                 },
                 "password": {
                     "type": "string"
                 },
-                "username": {
-                    "type": "string"
+                "room": {
+                    "type": "string",
+                    "example": "my-room"
                 }
             }
         },
-        "service.LayoutView": {
+        "room.LayoutView": {
             "type": "object",
             "properties": {
                 "can_manage": {
@@ -3174,13 +3396,13 @@ const docTemplate = `{
                 "groups": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/service.GroupLayout"
+                        "$ref": "#/definitions/room.GroupLayout"
                     }
                 },
                 "ungrouped": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/service.RoomBrief"
+                        "$ref": "#/definitions/room.RoomBrief"
                     }
                 },
                 "ungrouped_position": {
@@ -3188,43 +3410,7 @@ const docTemplate = `{
                 }
             }
         },
-        "service.LoginRequest": {
-            "type": "object",
-            "required": [
-                "password",
-                "username"
-            ],
-            "properties": {
-                "password": {
-                    "type": "string"
-                },
-                "username": {
-                    "type": "string"
-                }
-            }
-        },
-        "service.RegisterRequest": {
-            "type": "object",
-            "required": [
-                "password",
-                "username"
-            ],
-            "properties": {
-                "email": {
-                    "type": "string"
-                },
-                "email_code": {
-                    "type": "string"
-                },
-                "password": {
-                    "type": "string"
-                },
-                "username": {
-                    "type": "string"
-                }
-            }
-        },
-        "service.RoomBrief": {
+        "room.RoomBrief": {
             "type": "object",
             "properties": {
                 "count": {
@@ -3247,37 +3433,28 @@ const docTemplate = `{
                 }
             }
         },
-        "service.UpdateStorageConfigRequest": {
+        "room.UpdateRoomRequest": {
             "type": "object",
+            "required": [
+                "id"
+            ],
             "properties": {
-                "access_key": {
+                "allow_audience": {
+                    "type": "boolean"
+                },
+                "audio_only": {
+                    "type": "boolean"
+                },
+                "description": {
                     "type": "string"
                 },
-                "allowed_types": {
-                    "type": "string"
-                },
-                "bucket": {
-                    "type": "string"
-                },
-                "endpoint": {
-                    "type": "string"
-                },
-                "max_file_size": {
+                "id": {
                     "type": "integer"
                 },
-                "path_prefix": {
-                    "type": "string"
+                "limit": {
+                    "type": "integer"
                 },
-                "provider_type": {
-                    "type": "string"
-                },
-                "public_base_url": {
-                    "type": "string"
-                },
-                "region": {
-                    "type": "string"
-                },
-                "secret_key": {
+                "name": {
                     "type": "string"
                 }
             }

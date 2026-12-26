@@ -3,13 +3,13 @@ package auth
 import (
 	"time"
 
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
 	"GOSpeak/internal/middleware"
 
 	"github.com/gin-gonic/gin"
 )
 
-func Register(r *gin.RouterGroup, h *handler.AuthHandler) {
+func Register(r *gin.RouterGroup, h *hAccount.AuthHandler) {
 	// 登录/注册/重置密码保持 10次/分严格限流；refresh_token 60次/分且独立桶，避免切路由频繁触发 ensureSession 被误踢。
 	r.POST("/login", middleware.RateLimit(10, time.Minute), h.Login)
 	r.POST("/register", middleware.RateLimit(10, time.Minute), h.Register)
@@ -17,7 +17,7 @@ func Register(r *gin.RouterGroup, h *handler.AuthHandler) {
 	r.POST("/reset_password", middleware.RateLimit(10, time.Minute), h.ResetPassword)
 }
 
-func RegisterProtected(r *gin.RouterGroup, h *handler.AuthHandler) {
+func RegisterProtected(r *gin.RouterGroup, h *hAccount.AuthHandler) {
 	r.POST("/logout", h.Logout)
 	r.POST("/refresh", h.RefreshToken)
 	r.POST("/change_password", h.ChangePassword)

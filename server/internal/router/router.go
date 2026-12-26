@@ -2,9 +2,12 @@ package router
 
 import (
 	"GOSpeak/internal/config"
-	"GOSpeak/internal/handler"
+	hAccount "GOSpeak/internal/handler/account"
+	hChat "GOSpeak/internal/handler/chat"
+	hDomain "GOSpeak/internal/handler/domain"
+	hInfra "GOSpeak/internal/handler/infra"
+	hRoom "GOSpeak/internal/handler/room"
 	"GOSpeak/internal/middleware"
-	"GOSpeak/internal/plugin"
 	announcementRoutes "GOSpeak/internal/router/routes/announcement"
 	auditRoutes "GOSpeak/internal/router/routes/audit"
 	authRoutes "GOSpeak/internal/router/routes/auth"
@@ -18,7 +21,6 @@ import (
 	muteRoutes "GOSpeak/internal/router/routes/mute"
 	oauthRoutes "GOSpeak/internal/router/routes/oauth"
 	permissionRoutes "GOSpeak/internal/router/routes/permission"
-	pluginRoutes "GOSpeak/internal/router/routes/plugin"
 	roleRoutes "GOSpeak/internal/router/routes/role"
 	roomRoutes "GOSpeak/internal/router/routes/room"
 	sfuConfigRoutes "GOSpeak/internal/router/routes/sfu_config"
@@ -46,35 +48,32 @@ type Handlers struct {
 	Config *config.Config
 	// ReadyCheck 探测 DB 等基础依赖，nil 时 /readyz 返回不可用。
 	ReadyCheck   func() error
-	Auth         *handler.AuthHandler
-	Invite       *handler.InviteHandler
-	InviteJoin   *handler.InviteJoinHandler
-	JoinRequest  *handler.JoinRequestHandler
-	User         *handler.UserHandler
-	Signal       *handler.SignalHandler
-	UserGroup    *handler.UserGroupHandler
-	OAuth        *handler.OAuthHandler
-	Role         *handler.RoleHandler
-	Room         *handler.RoomHandler
-	Permission   *handler.PermissionHandler
-	Mute         *handler.MuteHandler
-	Message      *handler.MessageHandler
-	SFUConfig    *handler.SFUConfigHandler
-	Storage      *handler.StorageHandler
-	Email        *handler.EmailVerificationHandler
-	EmailConfig  *handler.EmailConfigHandler
-	Monitor      *handler.MonitorHandler
-	SystemUpdate *handler.SystemUpdateHandler
-	Domain       *handler.DomainHandler
-	DomainLayout *handler.DomainLayoutHandler
-	RoomLayout   *handler.RoomLayoutHandler
-	Conversation *handler.ConversationHandler
-	Audit        *handler.AuditHandler
-	Announcement *handler.AnnouncementHandler
-	PushToken    *handler.PushTokenHandler
-	PageProxy    *plugin.PageProxy
-	BrowserProxy *plugin.BrowserProxy
-	Plugin       *handler.PluginHandler
+	Auth         *hAccount.AuthHandler
+	Invite       *hDomain.InviteHandler
+	InviteJoin   *hDomain.InviteJoinHandler
+	JoinRequest  *hDomain.JoinRequestHandler
+	User         *hAccount.UserHandler
+	Signal       *hRoom.SignalHandler
+	UserGroup    *hAccount.UserGroupHandler
+	OAuth        *hAccount.OAuthHandler
+	Role         *hAccount.RoleHandler
+	Room         *hRoom.RoomHandler
+	Permission   *hAccount.PermissionHandler
+	Mute         *hChat.MuteHandler
+	Message      *hChat.MessageHandler
+	SFUConfig    *hRoom.SFUConfigHandler
+	Storage      *hInfra.StorageHandler
+	Email        *hAccount.EmailVerificationHandler
+	EmailConfig  *hAccount.EmailConfigHandler
+	Monitor      *hInfra.MonitorHandler
+	SystemUpdate *hInfra.SystemUpdateHandler
+	Domain       *hDomain.DomainHandler
+	DomainLayout *hDomain.DomainLayoutHandler
+	RoomLayout   *hRoom.RoomLayoutHandler
+	Conversation *hChat.ConversationHandler
+	Audit        *hAccount.AuditHandler
+	Announcement *hChat.AnnouncementHandler
+	PushToken    *hAccount.PushTokenHandler
 }
 
 func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
@@ -103,11 +102,7 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 		uploadDir = cfg.StorageLocalDir
 	}
 	r.GET("/uploads/*filepath", func(c *gin.Context) { serveUploads(c, uploadDir) })
-	spaFallback := serveSPA(r, cfg)
-	if h != nil && h.PageProxy != nil {
-		h.PageProxy.SetFallback(spaFallback)
-		h.PageProxy.Register(r)
-	}
+	serveSPA(r, cfg)
 
 	registerSwagger(r, cfg)
 
@@ -126,12 +121,11 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 	protected := api.Group("")
 	protected.Use(middleware.JWTAuth())
 	protected.Use(middleware.BanCheck())
-	// 默认口令管理员只能先改密/登出：auth 子组豁免，其余 protected 路由强制。
+	// 默认口令强制改密门禁已取消：protected 与 auth 子组统一走基线中间件。
 	protectedNoPwdGate := api.Group("")
 	protectedNoPwdGate.Use(middleware.JWTAuth())
 	protectedNoPwdGate.Use(middleware.BanCheck())
 	authRoutes.RegisterProtected(protectedNoPwdGate.Group("/auth"), h.Auth)
-	protected.Use(middleware.RequirePasswordChanged())
 	userRoutes.Register(protected.Group("/user"), h.User)
 	userGroupRoutes.RegisterProtected(protected.Group("/user-group"), h.UserGroup)
 	signalRoutes.RegisterProtected(protected.Group("/signal"), h.Signal)
@@ -168,18 +162,6 @@ func SetupRoutes(r *gin.Engine, h *Handlers) *gin.Engine {
 		inviteJoinRoutes.RegisterDomainAdmin(protected.Group("/domain"), h.JoinRequest)
 	}
 	systemRoutes.RegisterProtected(protected.Group("/system"), h.Monitor, h.SystemUpdate)
-	if h.PageProxy != nil {
-		protected.GET("/plugin/pages/:plugin_id", h.PageProxy.Pages)
-	}
-	if h.BrowserProxy != nil {
-		protected.POST("/plugin/browser/call", h.BrowserProxy.Call)
-		protected.POST("/plugin/browser/refresh", h.BrowserProxy.Refresh)
-	}
-	if h.Plugin != nil {
-		pluginGroup := protected.Group("/plugin")
-		pluginGroup.Use(middleware.RequireRole("admin"))
-		pluginRoutes.RegisterProtected(pluginGroup, h.Plugin)
-	}
 
 	return r
 }
@@ -261,6 +243,9 @@ func serveSPA(r *gin.Engine, cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		if fileServer != nil && hasFile(path) {
+			if isImmutableAssetPath(path) {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			fileServer.ServeHTTP(c.Writer, c.Request)
 			return
 		}
@@ -272,6 +257,20 @@ func serveSPA(r *gin.Engine, cfg *config.Config) gin.HandlerFunc {
 	}
 	r.NoRoute(fallback)
 	return fallback
+}
+
+// Vite 构建产物中带内容哈希的目录（见 client/web/vite.config.ts 的
+// assetFileNames / chunkFileNames / entryFileNames）。文件名随内容变化，
+// 可长期强缓存；index.html 入口仍走 no-store。放在源站设置，不依赖 edge。
+var immutableAssetPrefixes = []string{"/assets/", "/chunks/", "/entries/"}
+
+func isImmutableAssetPath(path string) bool {
+	for _, prefix := range immutableAssetPrefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // serveUploads 以安全响应头提供上传文件，并拒绝路径穿越。

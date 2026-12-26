@@ -53,6 +53,73 @@ func TestRoomRepository_List_FiltersDomainUUID(t *testing.T) {
 	}
 }
 
+func TestRoomRepository_GetByUUIDs(t *testing.T) {
+	db := openRoomTestDB(t)
+	rooms := []model.Room{
+		{Name: "r1", DomainUUID: "d1"},
+		{Name: "r2", DomainUUID: "d1"},
+		{Name: "r3", DomainUUID: "d2"},
+	}
+	if err := db.Create(&rooms).Error; err != nil {
+		t.Fatalf("seed rooms: %v", err)
+	}
+	repo := NewRoomRepository(db)
+
+	empty, err := repo.GetByUUIDs(nil)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("GetByUUIDs(nil) = (%v, %v), want empty non-nil map", empty, err)
+	}
+	got, err := repo.GetByUUIDs([]string{rooms[0].UUID, rooms[2].UUID, "missing"})
+	if err != nil {
+		t.Fatalf("GetByUUIDs: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("GetByUUIDs returned %d rooms, want 2", len(got))
+	}
+	if got[rooms[0].UUID] == nil || got[rooms[0].UUID].Name != "r1" {
+		t.Fatalf("missing or wrong room for %s", rooms[0].UUID)
+	}
+	if got[rooms[2].UUID] == nil || got[rooms[2].UUID].Name != "r3" {
+		t.Fatalf("missing or wrong room for %s", rooms[2].UUID)
+	}
+}
+
+func TestRoomAndMuteAutoMigrateAddsQueryIndexes(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Room{}, &model.Mute{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	var roomIndexes []struct{ Name string }
+	if err := db.Raw("PRAGMA index_list('room')").Scan(&roomIndexes).Error; err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, idx := range roomIndexes {
+		if idx.Name == "idx_room_domain_created" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing idx_room_domain_created on room; got %+v", roomIndexes)
+	}
+	var muteIndexes []struct{ Name string }
+	if err := db.Raw("PRAGMA index_list('mutes')").Scan(&muteIndexes).Error; err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, idx := range muteIndexes {
+		if idx.Name == "idx_mutes_expires_at" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing idx_mutes_expires_at on mutes; got %+v", muteIndexes)
+	}
+}
+
 func TestRoomRepository_ListPlatform_OnlyPlatformRooms(t *testing.T) {
 	db := openRoomTestDB(t)
 	rooms := []model.Room{

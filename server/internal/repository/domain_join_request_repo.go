@@ -46,6 +46,17 @@ func (r *DomainJoinRequestRepository) GetByDomainUser(domainUUID, userUUID strin
 	return &req, err
 }
 
+// ListByUserAndDomains 批量查询某用户在一组域里的申请（/invite/my-requests 用，单条 IN 查询取代逐域查询）。
+// 结果以空切片初始化：没有申请时返回 [] 而不是 nil。
+func (r *DomainJoinRequestRepository) ListByUserAndDomains(userUUID string, domainUUIDs []string) ([]model.DomainJoinRequest, error) {
+	items := make([]model.DomainJoinRequest, 0)
+	if userUUID == "" || len(domainUUIDs) == 0 {
+		return items, nil
+	}
+	err := r.db.Where("user_uuid = ? AND domain_uuid IN ?", userUUID, domainUUIDs).Find(&items).Error
+	return items, err
+}
+
 // Reopen 把已处理（rejected / approved）的申请打回 pending 并刷新邀请码。
 // 条件更新保证并发下不会覆盖他人刚写入的审核结果。
 func (r *DomainJoinRequestRepository) Reopen(id uint, inviteID uint) error {

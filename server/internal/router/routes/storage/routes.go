@@ -1,14 +1,14 @@
 package storage
 
 import (
-	"GOSpeak/internal/handler"
+	hInfra "GOSpeak/internal/handler/infra"
 	"GOSpeak/internal/middleware"
 	"GOSpeak/internal/permcode"
 
 	"github.com/gin-gonic/gin"
 )
 
-func Register(r *gin.RouterGroup, h *handler.StorageHandler) {
+func Register(r *gin.RouterGroup, h *hInfra.StorageHandler) {
 	r.POST("/presign", h.PresignUpload)
 	r.POST("/confirm", h.ConfirmUpload)
 	r.POST("/upload", h.Upload)
